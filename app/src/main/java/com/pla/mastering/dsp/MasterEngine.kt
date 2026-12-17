@@ -132,14 +132,20 @@ object MasterEngine {
         // Crossover bertingkat: LOW | sisa -> LOW-MID | sisa -> dst.
         var sisa = input.copyOf()
         for (b in 0..3) {
+            // Crossover Linkwitz-Riley orde-4: dua biquad Butterworth
+            // bertingkat, jumlah pita rata tanpa lubang fase.
             val f = p.mbCrossover[b].coerceIn(40f, 12000f)
-            val lpL = Biquad.lowPass(sr, f); val lpR = Biquad.lowPass(sr, f)
-            val hpL = Biquad.highPass(sr, f); val hpR = Biquad.highPass(sr, f)
+            val lpL = arrayOf(Biquad.lowPass(sr, f), Biquad.lowPass(sr, f))
+            val lpR = arrayOf(Biquad.lowPass(sr, f), Biquad.lowPass(sr, f))
+            val hpL = arrayOf(Biquad.highPass(sr, f), Biquad.highPass(sr, f))
+            val hpR = arrayOf(Biquad.highPass(sr, f), Biquad.highPass(sr, f))
             val berikut = FloatArray(input.size)
             var i = 0
             while (i + 1 < sisa.size) {
-                pita[b][i] = lpL.proses(sisa[i]); pita[b][i + 1] = lpR.proses(sisa[i + 1])
-                berikut[i] = hpL.proses(sisa[i]); berikut[i + 1] = hpR.proses(sisa[i + 1])
+                pita[b][i] = lpL[1].proses(lpL[0].proses(sisa[i]))
+                pita[b][i + 1] = lpR[1].proses(lpR[0].proses(sisa[i + 1]))
+                berikut[i] = hpL[1].proses(hpL[0].proses(sisa[i]))
+                berikut[i + 1] = hpR[1].proses(hpR[0].proses(sisa[i + 1]))
                 i += 2
             }
             sisa = berikut
