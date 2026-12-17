@@ -1,0 +1,1 @@
+PLA Mastering Audio update kali ini: aplikasi mastering baru tanpa login — EQ parametrik, kompresor multiband 5 pita, kompresor HF, Vintage Drive, simulator AD/DA 9 karakter, lebar stereo dan M/S, loudness LUFS target platform, limiter, preset genre, saran otomatis, trek referensi, ekspor WAV 16/24/32-bit dan bulk 10 trek ZIP, semua diproses lokal di HP.
