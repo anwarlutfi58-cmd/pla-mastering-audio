@@ -69,6 +69,13 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
+tasks.withType<Test> {
+        testLogging {
+            showStandardStreams = true
+            exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        }
+    }
+
 dependencies {
     testImplementation("junit:junit:4.13.2")
 }
