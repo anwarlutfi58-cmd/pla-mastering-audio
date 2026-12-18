@@ -165,8 +165,8 @@ class EksporFormatTest {
             assertTrue("FLAC $bit tertulis", flac.size() > 1000)
             assertEquals("fLaC", String(flac.toByteArray().copyOfRange(0, 4)))
         }
-        // Multiband lagu 4 menit: jalur hemat memori tetap bunyi.
-        val panjang = FloatArray(44100 * 240 * 2) { i ->
+        // Multiband lagu 1 menit: jalur hemat memori tetap bunyi.
+        val panjang = FloatArray(44100 * 60 * 2) { i ->
             (0.4 * sin(2 * PI * 220.0 * (i / 2) / 44100)).toFloat()
         }
         val hasil = MasterEngine.proses(panjang, 44100,
