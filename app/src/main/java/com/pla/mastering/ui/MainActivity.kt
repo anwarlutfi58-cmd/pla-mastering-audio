@@ -17,6 +17,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -31,6 +32,8 @@ import com.pla.mastering.audio.PenulisWav
 import com.pla.mastering.audio.Suno
 import com.pla.mastering.audio.TrekAudio
 import com.pla.mastering.dsp.AsistenMastering
+import com.pla.mastering.dsp.EksporAudio
+import com.pla.mastering.dsp.PilihanEkspor
 import com.pla.mastering.dsp.HasilLoudness
 import com.pla.mastering.dsp.MasterEngine
 import com.pla.mastering.dsp.MasterParams
@@ -82,9 +85,7 @@ class MainActivity : Activity() {
     private var wilayahAwalDetik = 0f
     private var wilayahAkhirDetik = 0f
     private var abAsli = false
-    private var formatEkspor = "WAV"
-    private var bitEkspor = 24
-    private var flacBit = 24
+    private var pilihanEksporTertunda: PilihanEkspor? = null
     private var bulkFormat = "WAV"
     private var tautanBulkTertunda: List<String> = emptyList()
     private var namaEksporLer = "Default"
@@ -2022,64 +2023,226 @@ class MainActivity : Activity() {
     }
 
     // ---------- Export ----------
+    /** Dialog "Export Audio" persis masteraudio.pro: EXPORT UNTUK
+     *  PLATFORM satu klik, EXPORT KUSTOM format + kualitas 2x2 +
+     *  dua centang bawaan kosong, kotak catatan di bawah. Tanpa
+     *  kolom nama berkas, tanpa tombol konfirmasi terpisah —
+     *  ketuk platform atau kualitas langsung ekspor. Semua
+     *  pilihan berfungsi tanpa login/kunci PRO. */
     private fun dialogExport() {
         val t = trek ?: run { pesan("Upload trek dulu sebelum Export"); return }
-        val pilihan = listOf(
-            "WAV 16-bit", "WAV 24-bit", "WAV 32-bit float",
-            "MP3 320 kbps", "FLAC 16-bit", "FLAC 24-bit")
-        AlertDialog.Builder(this)
-            .setTitle("Export")
-            .setItems(pilihan.toTypedArray()) { _, i ->
-                when (i) {
-                    0 -> { formatEkspor = "WAV"; bitEkspor = 16 }
-                    1 -> { formatEkspor = "WAV"; bitEkspor = 24 }
-                    2 -> { formatEkspor = "WAV"; bitEkspor = 32 }
-                    3 -> formatEkspor = "MP3"
-                    4 -> { formatEkspor = "FLAC"; flacBit = 16 }
-                    5 -> { formatEkspor = "FLAC"; flacBit = 24 }
-                }
-                val nama = namaAman(t.nama.substringBeforeLast('.')) +
-                    "_Mastered." + formatEkspor.lowercase()
-                val mime = when (formatEkspor) {
-                    "MP3" -> "audio/mpeg"
-                    "FLAC" -> "audio/flac"
-                    else -> "audio/wav"
-                }
-                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                    type = mime
-                    putExtra(Intent.EXTRA_TITLE, nama)
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                }
-                startActivityForResult(intent, KODE_EXPORT)
+        var formatKustom = EksporAudio.FORMAT_BAWAAN
+        val akar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(warnaLatar())
+            setPadding(36, 28, 36, 28)
+        }
+        val gulirDialog = ScrollView(this).apply { addView(akar) }
+        val dialog = AlertDialog.Builder(this).setView(gulirDialog).create()
+
+        fun teksDialog(teks: String, ukuran: Float = 16f): TextView =
+            TextView(this).apply {
+                text = teks; textSize = ukuran
+                setTextColor(warnaTeks())
+                contentDescription = teks
+                setPadding(0, 10, 0, 10)
             }
-            .setNegativeButton("Batal", null)
-            .show()
+        fun tombolDialog(teks: String, keterangan: String,
+                         aksi: () -> Unit): Button =
+            Button(this).apply {
+                text = teks; textSize = 16f
+                setTextColor(warnaTeks())
+                setBackgroundColor(warnaTombol())
+                contentDescription = keterangan
+                setPadding(14, 18, 14, 18)
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    leftMargin = 6; rightMargin = 6; topMargin = 10
+                }
+                setOnClickListener { aksi() }
+            }
+        fun barisDialog(): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        // Kepala: judul + subjudul, tombol Tutup kanan atas.
+        val kepala = barisDialog()
+        val judulWadah = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        judulWadah.addView(teksDialog("Export Audio", 22f))
+        judulWadah.addView(teksDialog(
+            "Format, kualitas, dan normalisasi untuk platform"))
+        kepala.addView(judulWadah)
+        kepala.addView(Button(this).apply {
+            text = "Tutup"; textSize = 16f
+            setTextColor(warnaTeks())
+            setBackgroundColor(warnaTombol())
+            contentDescription = "Tutup"
+            setPadding(24, 14, 24, 14)
+            setOnClickListener { dialog.dismiss() }
+        })
+        akar.addView(kepala)
+
+        // EXPORT UNTUK PLATFORM, tombol 3 kolom.
+        akar.addView(teksDialog("EXPORT UNTUK PLATFORM", 18f))
+        akar.addView(teksDialog(
+            "Satu klik untuk format + normalisasi loudness standar platform."))
+        EksporAudio.PLATFORM.chunked(3).forEach { kelompok ->
+            val baris = barisDialog()
+            kelompok.forEach { plat ->
+                val indeks = EksporAudio.PLATFORM.indexOf(plat)
+                baris.addView(tombolDialog(
+                    "${plat.nama}\n${plat.keterangan}",
+                    "Export untuk ${plat.nama}, ${plat.keterangan}, " +
+                        "normalisasi loudness standar platform") {
+                    dialog.dismiss()
+                    mulaiExport(EksporAudio.pilihanPlatform(indeks))
+                })
+            }
+            repeat(3 - kelompok.size) {
+                baris.addView(TextView(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                })
+            }
+            akar.addView(baris)
+        }
+
+        // EXPORT KUSTOM: format WAV|MP3|FLAC, bawaan WAV terpilih.
+        akar.addView(teksDialog("EXPORT KUSTOM", 18f))
+        akar.addView(teksDialog("Format"))
+        val tombolFormat = mutableListOf<Button>()
+        fun segarkanFormat() {
+            tombolFormat.forEachIndexed { i, b ->
+                val nama = EksporAudio.FORMAT_KUSTOM[i]
+                val terpilih = nama == formatKustom
+                b.setBackgroundColor(
+                    if (terpilih) warnaAksen() else warnaTombol())
+                b.contentDescription =
+                    if (terpilih) "Format $nama, terpilih" else "Format $nama"
+            }
+        }
+        val barisFormat = barisDialog()
+        EksporAudio.FORMAT_KUSTOM.forEach { nama ->
+            val b = tombolDialog(nama, "Format $nama") {
+                formatKustom = nama; segarkanFormat()
+            }
+            tombolFormat.add(b)
+            barisFormat.addView(b)
+        }
+        akar.addView(barisFormat)
+        segarkanFormat()
+
+        // Dua centang, bawaan kosong, keterangan aslinya.
+        fun centangDialog(label: String, keterangan: String): CheckBox {
+            val c = CheckBox(this).apply {
+                text = label; isChecked = false; textSize = 17f
+                setTextColor(warnaTeks())
+                contentDescription = "$label, tidak tercentang. $keterangan"
+                setPadding(0, 12, 0, 0)
+                setOnCheckedChangeListener { _, v ->
+                    contentDescription = "$label, " +
+                        (if (v) "tercentang" else "tidak tercentang") +
+                        ". $keterangan"
+                }
+            }
+            akar.addView(c)
+            akar.addView(teksDialog(keterangan, 14f))
+            return c
+        }
+        val centangNormalize = centangDialog(
+            "Normalize ke target LUFS saat export",
+            "Samakan loudness hasil ke target LUFS sebelum berkas ditulis.")
+        val centangFast = centangDialog(
+            "Fast Export (Low-spec)",
+            "Untuk HP spesifikasi rendah: pemrosesan lebih ringan " +
+                "dan ekspor lebih cepat.")
+
+        // Kualitas 2x2; ketuk kualitas langsung ekspor kustom.
+        akar.addView(teksDialog("Kualitas"))
+        EksporAudio.KUALITAS.chunked(2).forEach { kelompok ->
+            val baris = barisDialog()
+            kelompok.forEach { (bit, sr) ->
+                val indeks = EksporAudio.KUALITAS.indexOf(bit to sr)
+                val label = EksporAudio.labelKualitas(bit, sr)
+                baris.addView(tombolDialog(label,
+                    "Export kustom kualitas $label") {
+                    dialog.dismiss()
+                    mulaiExport(EksporAudio.pilihanKustom(
+                        formatKustom, indeks,
+                        centangNormalize.isChecked, centangFast.isChecked))
+                })
+            }
+            akar.addView(baris)
+        }
+
+        // Kotak catatan bawah.
+        akar.addView(TextView(this).apply {
+            val catatan = "Catatan: Export platform langsung memakai " +
+                "format dan normalisasi loudness standar platform. " +
+                "Export kustom memakai format, centang, dan kualitas " +
+                "yang dipilih; ketuk kualitas untuk mulai export."
+            text = catatan; textSize = 14f
+            setTextColor(warnaTeks())
+            setBackgroundColor(warnaPanel())
+            contentDescription = catatan
+            setPadding(20, 16, 20, 16)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 18 }
+        })
+        dialog.show()
+    }
+
+    private fun mulaiExport(pilihan: PilihanEkspor) {
+        val t = trek ?: run { pesan("Upload trek dulu sebelum Export"); return }
+        pilihanEksporTertunda = pilihan
+        val nama = namaAman(t.nama.substringBeforeLast('.')) +
+            "_Mastered." + pilihan.format.lowercase()
+        val mime = when (pilihan.format) {
+            "MP3" -> "audio/mpeg"
+            "FLAC" -> "audio/flac"
+            else -> "audio/wav"
+        }
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            type = mime
+            putExtra(Intent.EXTRA_TITLE, nama)
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        startActivityForResult(intent, KODE_EXPORT)
     }
 
     private fun tulisAudio(out: java.io.OutputStream, sampel: FloatArray,
-                           sr: Int, format: String, judulLagu: String) {
+                           sr: Int, format: String, judulLagu: String,
+                           bitDepth: Int = 24) {
         when (format) {
             "MP3" -> PenulisMp3.tulis(out, sampel, sr, 320, judulLagu, null)
-            "FLAC" -> PenulisFlac.tulis(out, sampel, sr, flacBit)
-            else -> PenulisWav.tulis(out, sampel, sr, bitEkspor)
+            "FLAC" -> PenulisFlac.tulis(out, sampel, sr, bitDepth)
+            else -> PenulisWav.tulis(out, sampel, sr, bitDepth)
         }
     }
 
     private fun kerjakanExport(uri: Uri) {
         val t = trek ?: return
+        val pilihan = pilihanEksporTertunda ?: return
         val potret = params.salin()
-        val format = formatEkspor
-        pesan("Mengekspor $format")
+        EksporAudio.terapkanKeParams(potret, pilihan)
+        pesan("Mengekspor ${pilihan.format}")
         thread {
             try {
                 val hasil = MasterEngine.proses(t.sampel, t.sampleRate, potret)
+                val srTulis = EksporAudio.sampleRateTulis(pilihan)
+                val siap = EksporAudio.resample(hasil, t.sampleRate, srTulis)
                 val out = contentResolver.openOutputStream(uri)
                     ?: throw IllegalStateException("Tempat simpan tidak bisa dibuka")
                 out.use {
-                    tulisAudio(it, hasil, t.sampleRate, format,
-                        t.nama.substringBeforeLast('.'))
+                    tulisAudio(it, siap, srTulis, pilihan.format,
+                        t.nama.substringBeforeLast('.'), pilihan.bitDepth)
                 }
-                runOnUiThread { pesan("Export selesai: $format") }
+                runOnUiThread { pesan("Export selesai: ${pilihan.format}") }
             } catch (e: Throwable) {
                 runOnUiThread { pesan("Export gagal: " +
                     (e.message ?: "memori HP tidak cukup, coba tutup aplikasi lain")) }
