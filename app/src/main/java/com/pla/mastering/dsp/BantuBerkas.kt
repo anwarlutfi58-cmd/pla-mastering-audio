@@ -16,7 +16,7 @@ class PenampungSampel(kapasitasAwal: Int = 1 shl 16) {
     private fun pastikan(tambah: Int) {
         if (ukuran + tambah <= buf.size) return
         var baru = buf.size
-        while (baru < ukuran + tambah) baru *= 2
+        while (baru < ukuran + tambah) baru += maxOf(1024, baru / 2)
         buf = buf.copyOf(baru)
     }
 
@@ -56,6 +56,13 @@ class PenampungSampel(kapasitasAwal: Int = 1 shl 16) {
             buf[ukuran++] = r
             i += k
         }
+    }
+
+    /** Tambah blok sampel stereo jadi sekaligus. */
+    fun tambahBlok(sumber: FloatArray, jumlah: Int) {
+        pastikan(jumlah)
+        sumber.copyInto(buf, ukuran, 0, jumlah)
+        ukuran += jumlah
     }
 
     fun hasil(): FloatArray = buf.copyOf(ukuran)

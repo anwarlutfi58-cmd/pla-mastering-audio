@@ -187,8 +187,6 @@ class MainActivity : Activity() {
         terapkanBawaanLayar()
         val pref = getSharedPreferences("pla-mastering", MODE_PRIVATE)
         params.temaGelap = pref.getBoolean("temaGelap", params.temaGelap)
-        // Sekrup hiasan dibuang tuntas: tidak dipulihkan dari simpanan lama.
-        params.screwsAktif = false
         gulir = ScrollView(this)
         wadah = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -266,7 +264,6 @@ class MainActivity : Activity() {
         params.limiterReleaseMs = 50f
         params.stereoAktif = false
         params.lebarPersen = 100f
-        params.screwsAktif = false
         params.temaGelap = true
         params.fadeInMs = 10
         params.fadeOutMs = 10
@@ -1138,9 +1135,9 @@ class MainActivity : Activity() {
             val saran = saranAsisten
             if (saran == null) pesan("Ketuk Analyze Track dulu")
             else {
-                val tema = params.temaGelap; val sekrup = params.screwsAktif
+                val tema = params.temaGelap
                 params = saran.params.salin()
-                params.temaGelap = tema; params.screwsAktif = sekrup
+                params.temaGelap = tema
                 namaPresetAktif = "Saran AI Mastering Assistant"
                 tandaiBerubah(); bangunLayar()
                 pesan("Saran AI Mastering Assistant diterapkan")
@@ -1333,9 +1330,9 @@ class MainActivity : Activity() {
             try { PresetMastering.presetBawaan(nama) } catch (_: Exception) { null }
         } else penyimpanPreset.muat(nama)
         if (dimuat == null) { pesan("Preset $nama tidak ditemukan"); return }
-        val tema = params.temaGelap; val sekrup = params.screwsAktif
+        val tema = params.temaGelap
         params = dimuat
-        params.temaGelap = tema; params.screwsAktif = sekrup
+        params.temaGelap = tema
         namaPresetAktif = nama
         tandaiBerubah(); bangunLayar()
         pesan("Preset $nama dipakai")
@@ -1749,9 +1746,19 @@ class MainActivity : Activity() {
 
     // ---------- berkas ----------
     private fun pilihBerkasAudio(kode: Int) {
+        // Jangan hanya "audio/*": lagu dari Unduhan, kartu SD,
+        // atau aplikasi lain sering berjenis octet-stream dan
+        // tersaring hilang dari pemilih. Sertakan jenis itu
+        // supaya berkas Bos selalu bisa dipilih; formatnya
+        // diperiksa sungguhan saat berkas dimuat.
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            type = "audio/*"
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+                "audio/*", "application/ogg",
+                "application/octet-stream"))
             addCategory(Intent.CATEGORY_OPENABLE)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
         startActivityForResult(intent, kode)
     }
@@ -1819,6 +1826,12 @@ class MainActivity : Activity() {
     }
 
     private fun muatBerkasAudio(uri: Uri, kode: Int) {
+        // Pegang izin baca berkas pilihan supaya tidak dicabut
+        // di tengah penyalinan/dekode.
+        try {
+            contentResolver.takePersistableUriPermission(uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) {}
         val judul = judulBerkas(uri)
         val ukuran = try { ukuranBerkas(uri) } catch (_: Exception) { -1L }
         if (ukuran > MAKS_UPLOAD_BYTE) {
@@ -2067,8 +2080,9 @@ class MainActivity : Activity() {
                         t.nama.substringBeforeLast('.'))
                 }
                 runOnUiThread { pesan("Export selesai: $format") }
-            } catch (e: Exception) {
-                runOnUiThread { pesan("Export gagal: ${e.message}") }
+            } catch (e: Throwable) {
+                runOnUiThread { pesan("Export gagal: " +
+                    (e.message ?: "memori HP tidak cukup, coba tutup aplikasi lain")) }
             }
         }
     }

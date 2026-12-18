@@ -122,7 +122,7 @@ class MasterTest {
         assertEquals(-0.3f, p.limiterCeilingDb, 0f)
         assertEquals(50f, p.limiterReleaseMs, 0f)
         assertFalse(p.stereoAktif); assertEquals(100f, p.lebarPersen, 0f)
-        assertTrue(p.screwsAktif); assertTrue(p.temaGelap)
+        assertTrue(p.temaGelap)
         assertEquals(0, p.fadeInMs); assertEquals(0, p.fadeOutMs)
         assertFalse(p.monoCheck); assertTrue(p.masterAktif); assertFalse(p.loopAktif)
     }
@@ -181,7 +181,7 @@ class MasterTest {
         p.limiterAktif = false; p.limiterThresholdDb = -2f
         p.limiterCeilingDb = -1f; p.limiterReleaseMs = 120f
         p.stereoAktif = true; p.lebarPersen = 180f
-        p.screwsAktif = false; p.temaGelap = false
+        p.temaGelap = false
         p.fadeInMs = 500; p.fadeOutMs = 750
         p.monoCheck = true; p.masterAktif = false; p.loopAktif = true
 

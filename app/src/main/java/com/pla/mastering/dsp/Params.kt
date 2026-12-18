@@ -95,7 +95,6 @@ class MasterParams {
     var lebarPersen = 100f        // 0..300 persen
 
     // ---- Tampilan & pemutaran ----
-    var screwsAktif = true        // sekrup hias panel
     var temaGelap = true
     var fadeInMs = 0
     var fadeOutMs = 0
@@ -151,7 +150,7 @@ class MasterParams {
         p.limiterAktif = limiterAktif; p.limiterThresholdDb = limiterThresholdDb
         p.limiterCeilingDb = limiterCeilingDb; p.limiterReleaseMs = limiterReleaseMs
         p.stereoAktif = stereoAktif; p.lebarPersen = lebarPersen
-        p.screwsAktif = screwsAktif; p.temaGelap = temaGelap
+        p.temaGelap = temaGelap
         p.fadeInMs = fadeInMs; p.fadeOutMs = fadeOutMs
         p.monoCheck = monoCheck; p.masterAktif = masterAktif
         p.loopAktif = loopAktif
@@ -200,7 +199,7 @@ class MasterParams {
         a("limiterAktif", limiterAktif); a("limiterThresholdDb", limiterThresholdDb)
         a("limiterCeilingDb", limiterCeilingDb); a("limiterReleaseMs", limiterReleaseMs)
         a("stereoAktif", stereoAktif); a("lebarPersen", lebarPersen)
-        a("screwsAktif", screwsAktif); a("temaGelap", temaGelap)
+        a("temaGelap", temaGelap)
         a("fadeInMs", fadeInMs); a("fadeOutMs", fadeOutMs)
         a("monoCheck", monoCheck); a("masterAktif", masterAktif)
         a("loopAktif", loopAktif)
@@ -298,7 +297,7 @@ class MasterParams {
             p.limiterReleaseMs = f("limiterReleaseMs", p.limiterReleaseMs)
             p.stereoAktif = b("stereoAktif", p.stereoAktif)
             p.lebarPersen = f("lebarPersen", p.lebarPersen)
-            p.screwsAktif = b("screwsAktif", p.screwsAktif)
+            // Kunci hiasan panel lama diabaikan: sudah dibuang tuntas.
             p.temaGelap = b("temaGelap", p.temaGelap)
             p.fadeInMs = n("fadeInMs", p.fadeInMs)
             p.fadeOutMs = n("fadeOutMs", p.fadeOutMs)
