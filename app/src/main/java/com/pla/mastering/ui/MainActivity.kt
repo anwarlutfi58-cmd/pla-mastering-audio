@@ -15,6 +15,7 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.Gravity
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -35,6 +36,7 @@ import com.pla.mastering.dsp.MasterEngine
 import com.pla.mastering.dsp.MasterParams
 import com.pla.mastering.dsp.PresetMastering
 import com.pla.mastering.dsp.PresetStore
+import com.pla.mastering.dsp.PratinjauRealTime
 import com.pla.mastering.dsp.SaranAsisten
 import java.io.File
 import java.util.Locale
@@ -45,8 +47,6 @@ import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sqrt
-
-private const val LANGKAH_GESER = 1000
 
 /** PLA Mastering Audio — layar mastering sama seperti masteraudio.pro
  *  di dalam login, semua berfungsi, tanpa login. Daftar vertikal,
@@ -63,6 +63,8 @@ class MainActivity : Activity() {
     private var hasilMaster: FloatArray? = null
     private var asliSetaraLevel: FloatArray? = null
     private var perluProses = true
+    @Volatile private var potretParams: MasterParams = MasterParams()
+    @Volatile private var perluSeedRiwayat = true
     @Volatile private var sedangProses = false
     private var loudHasil: HasilLoudness? = null
     private var loudAsli: HasilLoudness? = null
@@ -100,42 +102,76 @@ class MainActivity : Activity() {
     private val labelDinamis = HashMap<String, TextView>()
     private val tombolDinamis = HashMap<String, Button>()
     private val saklarDinamis = HashMap<String, Switch>()
-    private val geserDinamis = HashMap<String, GeserRef>()
+    private val kolomDinamis = HashMap<String, KolomRef>()
     private var menjagaSaklar = false
     private var seekPosisi: SeekBar? = null
     private var seekPosisiDigeser = false
+    private var kelompokAktif: String? = null
+    private var layarTerakhir: String? = null
 
-    private class GeserRef(
+    /** Kontrol kolom isian nilai seperti aslinya: kolom angka yang
+     *  diketuk lalu diisi nilainya, bukan slider geser kanan-kiri.
+     *  Label terbaca nama kontrol + nilai + satuan. */
+    private class KolomRef(
         val label: String, val min: Float, val maks: Float,
         val logSkala: Boolean, val format: (Float) -> String,
-        val teks: TextView, val seek: SeekBar,
+        val teks: TextView, val kolom: EditText,
+        val tombolKurangi: Button, val tombolTambah: Button,
         var nilai: Float, val ubah: (Float) -> Unit
     ) {
+        fun teksNilai(): String {
+            val desimal = when {
+                maks - min <= 2f -> 2
+                maks - min <= 30f -> 1
+                else -> 0
+            }
+            var t = String.format(Locale.US, "%.${desimal}f", nilai)
+            if (t.contains(".")) t = t.trimEnd('0').trimEnd('.')
+            if (t == "-0") t = "0"
+            return t
+        }
         fun segarkanLabel() {
             val t = "$label: ${format(nilai)}"
             teks.text = t
             teks.contentDescription = t
-            seek.contentDescription = "$label, ${format(nilai)}"
-        }
-        fun keProgress(v: Float): Int {
-            val f = if (logSkala) {
-                val a = log10(min.toDouble()); val b = log10(maks.toDouble())
-                ((log10(v.coerceIn(min, maks).toDouble()) - a) / (b - a)).toFloat()
-            } else (v - min) / (maks - min)
-            return (f * LANGKAH_GESER).toInt().coerceIn(0, LANGKAH_GESER)
-        }
-        fun dariProgress(p: Int): Float {
-            val f = p.toFloat() / LANGKAH_GESER
-            return if (logSkala) {
-                val a = log10(min.toDouble()); val b = log10(maks.toDouble())
-                10.0.pow(a + (b - a) * f).toFloat()
-            } else min + (maks - min) * f
+            kolom.contentDescription = "Kolom $label, kini ${format(nilai)}. " +
+                "Ketuk untuk mengisi nilai ${format(min)} sampai ${format(maks)}"
+            tombolKurangi.contentDescription =
+                "Kurangi $label, kini ${format(nilai)}"
+            tombolTambah.contentDescription =
+                "Tambah $label, kini ${format(nilai)}"
         }
         fun aturNilai(v: Float, panggilUbah: Boolean) {
             nilai = v.coerceIn(min, maks)
-            seek.progress = keProgress(nilai)
+            kolom.setText(teksNilai())
             segarkanLabel()
             if (panggilUbah) ubah(nilai)
+        }
+        fun langkah(): Float {
+            val rentang = maks - min
+            return when {
+                rentang <= 2f -> 0.05f
+                rentang <= 10f -> 0.1f
+                rentang <= 60f -> 0.5f
+                rentang <= 300f -> 5f
+                rentang <= 1000f -> 10f
+                else -> 100f
+            }
+        }
+        fun geserSatuLangkah(naik: Boolean) {
+            val baru = if (logSkala) {
+                if (naik) nilai * 1.059f else nilai / 1.059f
+            } else if (naik) nilai + langkah() else nilai - langkah()
+            aturNilai(baru, true)
+        }
+        /** Terapkan isi kolom; kembalikan false bila bukan angka. */
+        fun terapkanIsiKolom(): Boolean {
+            val mentah = kolom.text.toString().trim()
+                .replace(",", ".")
+                .filter { it.isDigit() || it == '.' || it == '-' }
+            val v = mentah.toFloatOrNull() ?: return false
+            aturNilai(v, true)
+            return true
         }
     }
 
@@ -166,6 +202,14 @@ class MainActivity : Activity() {
         berhentiTotal()
         penangan.removeCallbacksAndMessages(null)
         super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (kelompokAktif != null) {
+            kelompokAktif = null
+            bangunLayar()
+        } else super.onBackPressed()
     }
 
     /** Nilai bawaan layar persis spesifikasi situs. */
@@ -242,9 +286,13 @@ class MainActivity : Activity() {
 
     private fun tandaiBerubah() {
         perluProses = true
+        // Potret terbaru untuk pratinjau real time: perubahan kontrol
+        // langsung terdengar pada blok berikutnya saat lagu berbunyi.
+        potretParams = params.salin()
         aturLabel("statusProses",
             if (trek == null) "Belum ada trek. Upload atau impor Suno dulu."
-            else "Perubahan belum diproses. Ketuk Play untuk memproses dan mendengar.")
+            else "Pratinjau real time: perubahan kontrol langsung " +
+                "terdengar saat lagu berbunyi.")
     }
 
     private fun fmt(v: Float, desimal: Int = 1): String =
@@ -349,36 +397,82 @@ class MainActivity : Activity() {
         menjagaSaklar = false
     }
 
-    private fun geserKe(induk: LinearLayout, label: String, min: Float, maks: Float,
+    /** Kolom isian nilai: label, kolom angka, tombol Kurangi/Tambah. */
+    private fun kolomKe(induk: LinearLayout, label: String, min: Float, maks: Float,
                         nilai: Float, format: (Float) -> String,
                         kunci: String? = null, logSkala: Boolean = false,
-                        ubah: (Float) -> Unit): GeserRef {
+                        ubah: (Float) -> Unit): KolomRef {
         val teks = TextView(this).apply {
-            textSize = 16f; setTextColor(warnaTeks()); setPadding(0, 10, 0, 0)
+            textSize = 16f; setTextColor(warnaTeks()); setPadding(0, 12, 0, 0)
         }
         induk.addView(teks)
-        val seek = SeekBar(this).apply {
-            max = LANGKAH_GESER
-            progressTintList = ColorStateList.valueOf(warnaAksen())
-            thumbTintList = ColorStateList.valueOf(warnaAksen())
-            setPadding(24, 12, 24, 12)
+        val baris = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        induk.addView(seek)
-        val ref = GeserRef(label, min, maks, logSkala, format, teks, seek,
-            nilai.coerceIn(min, maks), ubah)
-        seek.progress = ref.keProgress(ref.nilai)
-        ref.segarkanLabel()
-        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, p: Int, dariPengguna: Boolean) {
-                if (!dariPengguna) return
-                ref.nilai = ref.dariProgress(p)
-                ref.segarkanLabel()
-                ubah(ref.nilai)
+        val kolom = EditText(this).apply {
+            textSize = 18f
+            setTextColor(warnaTeks())
+            setBackgroundColor(warnaTombol())
+            gravity = Gravity.CENTER
+            setSingleLine(true)
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            inputType = InputType.TYPE_CLASS_NUMBER or
+                InputType.TYPE_NUMBER_FLAG_DECIMAL or
+                InputType.TYPE_NUMBER_FLAG_SIGNED
+            setPadding(16, 14, 16, 14)
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        fun tombolLangkah(tanda: String): Button = Button(this).apply {
+            text = tanda; textSize = 20f
+            setTextColor(warnaTeks())
+            setBackgroundColor(warnaTombol())
+            setPadding(28, 10, 28, 10)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                if (tanda == "+") leftMargin = 10 else rightMargin = 10
             }
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
-        if (kunci != null) geserDinamis[kunci] = ref
+        }
+        val tombolKurangi = tombolLangkah("-")
+        val tombolTambah = tombolLangkah("+")
+        baris.addView(tombolKurangi)
+        baris.addView(kolom)
+        baris.addView(tombolTambah)
+        induk.addView(baris)
+        val ref = KolomRef(label, min, maks, logSkala, format, teks, kolom,
+            tombolKurangi, tombolTambah, nilai.coerceIn(min, maks), ubah)
+        kolom.setText(ref.teksNilai())
+        ref.segarkanLabel()
+        kolom.setOnFocusChangeListener { _, fokus ->
+            if (fokus) kolom.selectAll()
+            else if (!ref.terapkanIsiKolom()) {
+                kolom.setText(ref.teksNilai())
+                pesan("$label: isi angka ${format(min)} sampai ${format(maks)}")
+            }
+        }
+        kolom.setOnEditorActionListener { _, aksi, _ ->
+            if (aksi == EditorInfo.IME_ACTION_DONE) {
+                if (!ref.terapkanIsiKolom()) {
+                    kolom.setText(ref.teksNilai())
+                    pesan("$label: isi angka ${format(min)} sampai ${format(maks)}")
+                } else {
+                    pesan("$label: ${format(ref.nilai)}")
+                }
+                kolom.clearFocus()
+                true
+            } else false
+        }
+        tombolKurangi.setOnClickListener {
+            ref.geserSatuLangkah(false)
+            pesan("$label: ${format(ref.nilai)}")
+        }
+        tombolTambah.setOnClickListener {
+            ref.geserSatuLangkah(true)
+            pesan("$label: ${format(ref.nilai)}")
+        }
+        if (kunci != null) kolomDinamis[kunci] = ref
         return ref
     }
 
@@ -423,10 +517,32 @@ class MainActivity : Activity() {
         }
 
     // ---------- layar utama ----------
+    /** Kelompok menu: tiap kelompok layarnya sendiri, dekat dituju,
+     *  mengikuti kelompok panel aslinya. */
+    private val daftarKelompok: List<Pair<String, () -> Unit>>
+        get() = listOf(
+            "Input & Output" to { bangunInputOutput() },
+            "Reference Track" to { bangunReferensi() },
+            "AD/DA Simulator" to { bangunAdda() },
+            "Loudness" to { bangunLoudnessGain(); bangunLoudnessMeter() },
+            "Waveform, Spectrum & Phase" to { bangunWaveformSpektrumFase() },
+            "EQ & Multiband" to { bangunEqMultiband() },
+            "Vintage Drive" to { bangunDrive() },
+            "AI Assistant" to { bangunAsisten() },
+            "Compressor & Limiter" to {
+                bangunKompresor(); bangunHf(); bangunLimiter()
+            },
+            "Stereo" to { bangunStereo() },
+            "Preset" to { bangunPreset() }
+        )
+
     private fun bangunLayar() {
-        val posisiGulir = if (::gulir.isInitialized) gulir.scrollY else 0
+        val layarKini = kelompokAktif ?: "Beranda"
+        val posisiGulir = if (::gulir.isInitialized && layarKini == layarTerakhir)
+            gulir.scrollY else 0
+        layarTerakhir = layarKini
         labelDinamis.clear(); tombolDinamis.clear()
-        saklarDinamis.clear(); geserDinamis.clear()
+        saklarDinamis.clear(); kolomDinamis.clear()
         wadah.removeAllViews()
         gulir.setBackgroundColor(warnaLatar())
         wadah.setBackgroundColor(warnaLatar())
@@ -436,25 +552,27 @@ class MainActivity : Activity() {
             "Trek: ${it.nama}, ${fmtWaktu(durasiDetik())}, ${it.sampleRate} Hz"
         } ?: "Belum ada trek. Upload atau impor Suno dulu.", "infoTrek")
         labelKe(wadah, if (perluProses && trek != null)
-            "Perubahan belum diproses. Ketuk Play untuk memproses dan mendengar."
+            "Pratinjau real time: perubahan kontrol langsung terdengar " +
+                "saat lagu berbunyi."
             else if (trek == null) "Siap."
             else "Hasil mastering siap didengar.", "statusProses")
 
-        bangunBilahAtas()
-        bangunInputOutput()
-        bangunReferensi()
-        bangunAdda()
-        bangunLoudnessGain()
-        bangunWaveformSpektrumFase()
-        bangunLoudnessMeter()
-        bangunEqMultiband()
-        bangunDrive()
-        bangunAsisten()
-        bangunKompresor()
-        bangunHf()
-        bangunLimiter()
-        bangunStereo()
-        bangunPreset()
+        val kelompok = kelompokAktif
+        if (kelompok == null) {
+            bangunBilahAtas()
+            val menu = panel("Kelompok Menu")
+            for ((nama, _) in daftarKelompok) {
+                tombolKe(menu, "Menu $nama") {
+                    kelompokAktif = nama
+                    bangunLayar()
+                }
+            }
+            tombolKe(menu, "Menu Export") { dialogExport() }
+        } else {
+            labelKe(wadah, "Kelompok $kelompok. " +
+                "Tombol Kembali HP untuk ke menu kelompok.", ukuran = 18f)
+            daftarKelompok.firstOrNull { it.first == kelompok }?.second?.invoke()
+        }
         bangunTransport()
 
         gulir.post { gulir.scrollTo(0, posisiGulir) }
@@ -503,7 +621,7 @@ class MainActivity : Activity() {
 
     private fun bangunInputOutput() {
         val p = panel("INPUT")
-        val gainMasuk = geserKe(p, "Input Gain", -24f, 24f, params.inputGainDb,
+        val gainMasuk = kolomKe(p, "Input Gain", -24f, 24f, params.inputGainDb,
             { fmtDb(it) }, "inputGain") {
             params.inputGainDb = it; tandaiBerubah()
         }
@@ -516,11 +634,11 @@ class MainActivity : Activity() {
         labelKe(p, "METERS L/R: belum ada trek.", "meterLR")
 
         val o = panel("OUTPUT")
-        geserKe(o, "Output Gain", -24f, 24f, params.outputGainDb,
+        kolomKe(o, "Output Gain", -24f, 24f, params.outputGainDb,
             { fmtDb(it) }, "outputGain") {
             params.outputGainDb = it; tandaiBerubah()
         }
-        geserKe(o, "Target LUFS", -60f, 0f, params.targetLufs,
+        kolomKe(o, "Target LUFS", -60f, 0f, params.targetLufs,
             { "${fmt(it)} LUFS" }, "targetLufs") {
             params.targetLufs = it; tandaiBerubah()
         }
@@ -607,7 +725,7 @@ class MainActivity : Activity() {
                 tandaiBerubah()
             }
         }
-        geserKe(p, "M/S SIDE GAIN", 0f, 2f, params.msSideGain,
+        kolomKe(p, "M/S SIDE GAIN", 0f, 2f, params.msSideGain,
             { "${fmt(it, 2)}X" }, "msSideGain") {
             params.msSideGain = it; tandaiBerubah()
         }
@@ -631,7 +749,7 @@ class MainActivity : Activity() {
         saklarKe(p, "LOUDNESS GAIN", params.loudnessGainAktif) {
             params.loudnessGainAktif = it; tandaiBerubah()
         }
-        val g = geserKe(p, "Loudness Gain", 0f, 18f, params.loudnessGainDb,
+        val g = kolomKe(p, "Loudness Gain", 0f, 18f, params.loudnessGainDb,
             { fmtDb(it) }, "loudnessGain") { v ->
             params.loudnessGainDb = v
             if (v > 0f && !params.limiterAktif) {
@@ -694,23 +812,23 @@ class MainActivity : Activity() {
         seekPosisi = seek
         p.addView(seek)
         val maksWilayah = durasi.coerceAtLeast(1f)
-        geserKe(p, "Awal wilayah loop", 0f, maksWilayah,
+        kolomKe(p, "Awal wilayah loop", 0f, maksWilayah,
             wilayahAwalDetik.coerceIn(0f, maksWilayah),
             { fmtWaktu(it) }, "wilayahAwal") { v ->
             wilayahAwalDetik = v
             if (wilayahAkhirDetik <= v) {
                 wilayahAkhirDetik = (v + 1f).coerceAtMost(maksWilayah)
-                geserDinamis["wilayahAkhir"]?.aturNilai(wilayahAkhirDetik, false)
+                kolomDinamis["wilayahAkhir"]?.aturNilai(wilayahAkhirDetik, false)
             }
             segarkanWaveform()
         }
-        geserKe(p, "Akhir wilayah loop", 0f, maksWilayah,
+        kolomKe(p, "Akhir wilayah loop", 0f, maksWilayah,
             wilayahAkhirDetik.coerceIn(0f, maksWilayah),
             { fmtWaktu(it) }, "wilayahAkhir") { v ->
             wilayahAkhirDetik = v
             if (wilayahAwalDetik >= v) {
                 wilayahAwalDetik = (v - 1f).coerceAtLeast(0f)
-                geserDinamis["wilayahAwal"]?.aturNilai(wilayahAwalDetik, false)
+                kolomDinamis["wilayahAwal"]?.aturNilai(wilayahAwalDetik, false)
             }
             segarkanWaveform()
         }
@@ -814,7 +932,7 @@ class MainActivity : Activity() {
                     .coerceAtLeast(0)) { i ->
                 params.platform = PLATFORM_UI[i].first
                 params.targetLufs = PLATFORM_UI[i].second
-                geserDinamis["targetLufs"]?.aturNilai(params.targetLufs, false)
+                kolomDinamis["targetLufs"]?.aturNilai(params.targetLufs, false)
                 aturTombol("platform", "Platform: ${params.platform}, " +
                     "target ${fmt(params.targetLufs)} LUFS. Ketuk untuk memilih")
                 tandaiBerubah()
@@ -868,18 +986,12 @@ class MainActivity : Activity() {
         }
         for (i in params.eqGainDb.indices) {
             labelKe(p, "Titik EQ ${i + 1}")
-            tombolKe(p, "Titik ${i + 1} frekuensi: ${fmtHz(params.eqFreqHz[i])}. " +
-                "Ketuk untuk mengisi frekuensi Hz", "eqFreqIsi$i") {
-                dialogIsiFrekuensiEq(i)
-            }
-            geserKe(p, "Frekuensi titik EQ ${i + 1}", 20f, 20000f,
+            kolomKe(p, "Frekuensi titik EQ ${i + 1}", 20f, 20000f,
                 params.eqFreqHz[i], { fmtHz(it) }, "eqFreq$i", logSkala = true) { v ->
                 params.eqFreqHz[i] = v
-                aturTombol("eqFreqIsi$i", "Titik ${i + 1} frekuensi: ${fmtHz(v)}. " +
-                    "Ketuk untuk mengisi frekuensi Hz")
                 tandaiBerubah()
             }
-            geserKe(p, "Gain titik EQ ${i + 1} ${fmtHz(params.eqFreqHz[i])}",
+            kolomKe(p, "Gain titik EQ ${i + 1} ${fmtHz(params.eqFreqHz[i])}",
                 -12f, 12f, params.eqGainDb[i], { fmtDb(it) }, "eqGain$i") { v ->
                 params.eqGainDb[i] = v; tandaiBerubah()
             }
@@ -908,7 +1020,7 @@ class MainActivity : Activity() {
             params.mbAktif = it; tandaiBerubah()
         }
         for (i in 0..3) {
-            geserKe(p, "Crossover ${NAMA_PITA_UI[i]} ke ${NAMA_PITA_UI[i + 1]}",
+            kolomKe(p, "Crossover ${NAMA_PITA_UI[i]} ke ${NAMA_PITA_UI[i + 1]}",
                 40f, 16000f, nilaiMb(params.mbCrossover, i, CROSSOVER_BAWAAN[i]),
                 { fmtHz(it) }, "mbX$i", logSkala = true) { v ->
                 aturMb(params.mbCrossover, i, v)
@@ -918,15 +1030,15 @@ class MainActivity : Activity() {
         labelKe(p, "Spektrum multiband: belum terukur.", "spektrumMb")
         for (i in 0..4) {
             labelKe(p, labelPita(i), "pita$i", 17f)
-            geserKe(p, "THRESH band ${NAMA_PITA_UI[i]}", -40f, 0f,
+            kolomKe(p, "THRESH band ${NAMA_PITA_UI[i]}", -40f, 0f,
                 nilaiMb(params.mbAmbangDb, i, -18f), { fmtDb(it) }, "mbA$i") { v ->
                 aturMb(params.mbAmbangDb, i, v); tandaiBerubah()
             }
-            geserKe(p, "RATIO band ${NAMA_PITA_UI[i]}", 1f, 10f,
+            kolomKe(p, "RATIO band ${NAMA_PITA_UI[i]}", 1f, 10f,
                 nilaiMb(params.mbRasio, i, 2f), { "${fmt(it)}:1" }, "mbR$i") { v ->
                 aturMb(params.mbRasio, i, v); tandaiBerubah()
             }
-            geserKe(p, "GAIN band ${NAMA_PITA_UI[i]}", -12f, 12f,
+            kolomKe(p, "GAIN band ${NAMA_PITA_UI[i]}", -12f, 12f,
                 nilaiMb(params.mbGainDb, i, 0f), { fmtDb(it) }, "mbG$i") { v ->
                 aturMb(params.mbGainDb, i, v); tandaiBerubah()
             }
@@ -951,30 +1063,6 @@ class MainActivity : Activity() {
             tandaiBerubah(); bangunLayar()
             pesan("Multiband compressor direset")
         }
-    }
-
-    private fun dialogIsiFrekuensiEq(i: Int) {
-        val kolom = kolomDialog("Frekuensi titik EQ ${i + 1} dalam Hz",
-            params.eqFreqHz[i].toInt().toString(), angka = true)
-        AlertDialog.Builder(this)
-            .setTitle("Frekuensi titik EQ ${i + 1} (Hz)")
-            .setView(kolom)
-            .setPositiveButton("Terapkan") { _, _ ->
-                val v = kolom.text.toString().trim().replace(',', '.')
-                    .toFloatOrNull()
-                if (v == null || v < 20f || v > 20000f) {
-                    pesan("Frekuensi harus 20 sampai 20000 Hz")
-                } else {
-                    params.eqFreqHz[i] = v
-                    geserDinamis["eqFreq$i"]?.aturNilai(v, false)
-                    aturTombol("eqFreqIsi$i", "Titik ${i + 1} frekuensi: " +
-                        "${fmtHz(v)}. Ketuk untuk mengisi frekuensi Hz")
-                    tandaiBerubah()
-                    pesan("Frekuensi titik EQ ${i + 1}: ${fmtHz(v)}")
-                }
-            }
-            .setNegativeButton("Batal", null)
-            .show()
     }
 
     private fun labelPita(i: Int): String {
@@ -1034,11 +1122,11 @@ class MainActivity : Activity() {
                 tandaiBerubah()
             }
         }
-        geserKe(p, "DRIVE / SATURATION", 0f, 10f, params.driveJumlah,
+        kolomKe(p, "DRIVE / SATURATION", 0f, 10f, params.driveJumlah,
             { fmt(it) }, "driveJumlah") {
             params.driveJumlah = it; tandaiBerubah()
         }
-        geserKe(p, "DENSITY / HARMONICS", 0f, 8f, params.driveDensity,
+        kolomKe(p, "DENSITY / HARMONICS", 0f, 8f, params.driveDensity,
             { fmt(it) }, "driveDensity") {
             params.driveDensity = it; tandaiBerubah()
         }
@@ -1114,24 +1202,24 @@ class MainActivity : Activity() {
         saklarKe(p, "COMPRESSOR", params.compAktif, "compAktif") {
             params.compAktif = it; tandaiBerubah()
         }
-        geserKe(p, "THRESHOLD Compressor", -60f, 0f, params.compThreshDb,
+        kolomKe(p, "THRESHOLD Compressor", -60f, 0f, params.compThreshDb,
             { fmtDb(it) }, "compThresh") {
             params.compThreshDb = it; tandaiBerubah()
         }
-        geserKe(p, "RATIO Compressor", 1f, 20f, params.compRatio,
+        kolomKe(p, "RATIO Compressor", 1f, 20f, params.compRatio,
             { "${fmt(it)}:1" }, "compRatio") {
             params.compRatio = it; tandaiBerubah()
         }
-        geserKe(p, "ATTACK Compressor", 0.1f, 100f, params.compAttackMs,
+        kolomKe(p, "ATTACK Compressor", 0.1f, 100f, params.compAttackMs,
             { "${fmt(it)} ms" }, "compAttack", logSkala = true) {
             params.compAttackMs = it; tandaiBerubah()
         }
-        geserKe(p, "RELEASE Compressor", 10f, 1000f, params.compReleaseMs,
+        kolomKe(p, "RELEASE Compressor", 10f, 1000f, params.compReleaseMs,
             { "${it.toInt()} ms" }, "compRelease", logSkala = true) {
             params.compReleaseMs = it; tandaiBerubah()
         }
         labelKe(p, "Meter GR Compressor: proses trek dulu.", "grKompresor")
-        geserKe(p, "OUTPUT Compressor", -12f, 12f, params.compOutputDb,
+        kolomKe(p, "OUTPUT Compressor", -12f, 12f, params.compOutputDb,
             { fmtDb(it) }, "compOutput") {
             params.compOutputDb = it; tandaiBerubah()
         }
@@ -1142,19 +1230,19 @@ class MainActivity : Activity() {
         saklarKe(p, "HF COMPRESSOR (DE-HARSH)", params.hfAktif, "hfAktif") {
             params.hfAktif = it; tandaiBerubah()
         }
-        geserKe(p, "THRESH HF Compressor", -40f, 0f, params.hfAmbangDb,
+        kolomKe(p, "THRESH HF Compressor", -40f, 0f, params.hfAmbangDb,
             { fmtDb(it) }, "hfAmbang") {
             params.hfAmbangDb = it; tandaiBerubah()
         }
-        geserKe(p, "RATIO HF Compressor", 1f, 10f, params.hfRasio,
+        kolomKe(p, "RATIO HF Compressor", 1f, 10f, params.hfRasio,
             { "${fmt(it)}:1" }, "hfRasio") {
             params.hfRasio = it; tandaiBerubah()
         }
-        geserKe(p, "FREQ HF Compressor", 2000f, 16000f, params.hfFrekuensi,
+        kolomKe(p, "FREQ HF Compressor", 2000f, 16000f, params.hfFrekuensi,
             { fmtHz(it) }, "hfFrekuensi", logSkala = true) {
             params.hfFrekuensi = it; tandaiBerubah()
         }
-        geserKe(p, "RELEASE HF Compressor", 10f, 500f, params.hfLepasMs,
+        kolomKe(p, "RELEASE HF Compressor", 10f, 500f, params.hfLepasMs,
             { "${it.toInt()} ms" }, "hfLepas", logSkala = true) {
             params.hfLepasMs = it; tandaiBerubah()
         }
@@ -1165,18 +1253,18 @@ class MainActivity : Activity() {
         saklarKe(p, "LIMITER", params.limiterAktif, "limiterAktif") {
             params.limiterAktif = it; tandaiBerubah()
         }
-        val ambang = geserKe(p, "THRESHOLD Limiter", -12f, 0f,
+        val ambang = kolomKe(p, "THRESHOLD Limiter", -12f, 0f,
             params.limiterThresholdDb, { fmtDb(it) }, "limiterThreshold") {
             params.limiterThresholdDb = it; tandaiBerubah()
         }
         tombolKe(p, "Reset THRESHOLD Limiter ke -1 dB") {
             ambang.aturNilai(-1f, true); pesan("THRESHOLD Limiter -1,0 dB")
         }
-        geserKe(p, "CEILING Limiter", -12f, 0f, params.limiterCeilingDb,
+        kolomKe(p, "CEILING Limiter", -12f, 0f, params.limiterCeilingDb,
             { fmtDb(it) }, "limiterCeiling") {
             params.limiterCeilingDb = it; tandaiBerubah()
         }
-        geserKe(p, "RELEASE Limiter", 10f, 500f, params.limiterReleaseMs,
+        kolomKe(p, "RELEASE Limiter", 10f, 500f, params.limiterReleaseMs,
             { "${it.toInt()} ms" }, "limiterRelease", logSkala = true) {
             params.limiterReleaseMs = it; tandaiBerubah()
         }
@@ -1188,7 +1276,7 @@ class MainActivity : Activity() {
         saklarKe(p, "STEREO IMAGER", params.stereoAktif, "stereoAktif") {
             params.stereoAktif = it; tandaiBerubah()
         }
-        val lebar = geserKe(p, "WIDTH Stereo Imager", 0f, 300f,
+        val lebar = kolomKe(p, "WIDTH Stereo Imager", 0f, 300f,
             params.lebarPersen, { "${it.toInt()}%" }, "lebarPersen") {
             params.lebarPersen = it; tandaiBerubah()
         }
@@ -1253,7 +1341,6 @@ class MainActivity : Activity() {
         namaPresetAktif = nama
         tandaiBerubah(); bangunLayar()
         pesan("Preset $nama dipakai")
-        if (trek != null) prosesHasilLalu { }
     }
 
     private fun presetGeser(arah: Int) {
@@ -1577,7 +1664,7 @@ class MainActivity : Activity() {
                 "${fmtWaktu(wilayahAkhirDetik)} aktif" else "Loop mati")
         }
         saklarKe(p, "MONO check", params.monoCheck, "monoCheck") {
-            params.monoCheck = it; segarkanAudio()
+            params.monoCheck = it; potretParams = params.salin(); segarkanAudio()
             pesan(if (it) "MONO check aktif" else "MONO check mati, stereo")
         }
         saklarKe(p, "Master ON/OFF", params.masterAktif, "masterAktif") {
@@ -2166,28 +2253,13 @@ class MainActivity : Activity() {
         return posisiFrame.toFloat() / t.sampleRate
     }
 
-    private fun bufferKini(): FloatArray? {
-        val t = trek ?: return null
-        return when {
-            !params.masterAktif -> t.sampel
-            abAsli -> asliSetaraLevel ?: t.sampel
-            else -> hasilMaster ?: t.sampel
-        }
-    }
-
     private fun ketukPlayPause() {
-        val t = trek ?: run { pesan("Upload trek dulu"); return }
+        trek ?: run { pesan("Upload trek dulu"); return }
         if (sedangMain && !jedaMain) {
             jedaMain = true
             try { jalur?.pause() } catch (_: Exception) {}
             aturTombol("playPause", "Play")
             pesan("Pause di ${fmtWaktu(posisiDetik())}")
-            return
-        }
-        if (sedangMain && jedaMain && perluProses) {
-            berhentiTotal(pertahankanPosisi = true)
-            pesan("Memproses perubahan")
-            prosesHasilLalu { mulaiPutar() }
             return
         }
         if (sedangMain && jedaMain) {
@@ -2197,20 +2269,24 @@ class MainActivity : Activity() {
             pesan("Play dari ${fmtWaktu(posisiDetik())}")
             return
         }
-        pesan("Memproses hasil mastering")
-        prosesHasilLalu { mulaiPutar() }
+        mulaiPutar()
     }
 
+    /** Putar real time: blok kecil diproses saat itu juga dengan
+     *  parameter terbaru, jadi mengubah kontrol apa pun langsung
+     *  terdengar tanpa berhenti dan tanpa render seluruh trek. */
     private fun mulaiPutar() {
         val t = trek ?: return
         berhentiTotal(pertahankanPosisi = true)
+        potretParams = params.salin()
+        perluSeedRiwayat = true
         sedangMain = true
         jedaMain = false
         val generasi = ++generasiPutar
         aturTombol("playPause", "Pause")
         pesan(if (!params.masterAktif) "Memutar bunyi asli, Master OFF"
             else if (abAsli) "Memutar asli, level disetarakan"
-            else "Memutar hasil mastering")
+            else "Memutar hasil mastering real time")
         thread {
             val track = AudioTrack.Builder()
                 .setAudioAttributes(AudioAttributes.Builder()
@@ -2220,20 +2296,20 @@ class MainActivity : Activity() {
                     .setSampleRate(t.sampleRate)
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
-                .setBufferSizeInBytes(65536)
+                .setBufferSizeInBytes(32768)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             jalur = track
             track.play()
-            val potongFrame = 4096
+            val pratinjau = PratinjauRealTime(t.sampleRate)
+            val potongFrame = 2048
             val pcm = ShortArray(potongFrame * 2)
             while (sedangMain && generasi == generasiPutar) {
                 if (jedaMain) {
                     Thread.sleep(60)
                     continue
                 }
-                val sumber = bufferKini() ?: break
-                val totalFrame = sumber.size / 2
+                val totalFrame = t.sampel.size / 2
                 if (totalFrame == 0) break
                 val akhirLoop = (wilayahAkhirDetik * t.sampleRate).toLong()
                     .coerceIn(1, totalFrame.toLong())
@@ -2241,19 +2317,40 @@ class MainActivity : Activity() {
                     .coerceIn(0, akhirLoop - 1)
                 if (params.loopAktif && posisiFrame >= akhirLoop) {
                     posisiFrame = awalLoop
+                    perluSeedRiwayat = true
                 }
                 if (posisiFrame >= totalFrame) {
-                    if (params.loopAktif) posisiFrame = awalLoop else break
+                    if (params.loopAktif) {
+                        posisiFrame = awalLoop
+                        perluSeedRiwayat = true
+                    } else break
+                }
+                if (perluSeedRiwayat) {
+                    pratinjau.aturRiwayat(t.sampel, posisiFrame)
+                    perluSeedRiwayat = false
                 }
                 val mulai = posisiFrame.toInt()
                 val jumlah = minOf(potongFrame, totalFrame - mulai,
                     if (params.loopAktif)
                         (akhirLoop - posisiFrame).toInt().coerceAtLeast(1)
                     else potongFrame)
+                val blokAsli = t.sampel.copyOfRange(
+                    mulai * 2, (mulai + jumlah) * 2)
+                val potret = potretParams
+                val blokHasil = when {
+                    !potret.masterAktif -> blokAsli
+                    abAsli -> {
+                        val setara = asliSetaraLevel
+                        if (setara != null && setara.size >= (mulai + jumlah) * 2)
+                            setara.copyOfRange(mulai * 2, (mulai + jumlah) * 2)
+                        else blokAsli
+                    }
+                    else -> pratinjau.prosesBlok(blokAsli, potret)
+                }
                 for (i in 0 until jumlah) {
-                    var l = sumber[(mulai + i) * 2]
-                    var r = sumber[(mulai + i) * 2 + 1]
-                    if (params.monoCheck) {
+                    var l = blokHasil[i * 2]
+                    var r = blokHasil[i * 2 + 1]
+                    if (potret.monoCheck) {
                         val m = (l + r) / 2f; l = m; r = m
                     }
                     pcm[i * 2] = (l.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
@@ -2278,6 +2375,7 @@ class MainActivity : Activity() {
     private fun lompatKeDetik(detik: Float) {
         val t = trek ?: return
         posisiFrame = (detik.coerceIn(0f, durasiDetik()) * t.sampleRate).toLong()
+        perluSeedRiwayat = true
         segarkanAudio()
         segarkanPenandaPosisi()
     }
