@@ -498,15 +498,19 @@ object MasterEngine {
         return buf
     }
 
-    private fun lowPassStereo(input: FloatArray, sr: Int, freqHz: Float): FloatArray {
+    private fun lowPassStereo(input: FloatArray, sr: Int, freqHz: Float,
+                              tahap: Int = 2): FloatArray {
         val f = freqHz.coerceIn(100f, sr * 0.49f)
-        val lpL = arrayOf(Biquad.lowPass(sr, f), Biquad.lowPass(sr, f))
-        val lpR = arrayOf(Biquad.lowPass(sr, f), Biquad.lowPass(sr, f))
+        val lpL = Array(tahap) { Biquad.lowPass(sr, f) }
+        val lpR = Array(tahap) { Biquad.lowPass(sr, f) }
         val out = FloatArray(input.size)
         var i = 0
         while (i + 1 < input.size) {
-            out[i] = lpL[1].proses(lpL[0].proses(input[i]))
-            out[i + 1] = lpR[1].proses(lpR[0].proses(input[i + 1]))
+            var l = input[i]; var r = input[i + 1]
+            for (b in 0 until tahap) {
+                l = lpL[b].proses(l); r = lpR[b].proses(r)
+            }
+            out[i] = l; out[i + 1] = r
             i += 2
         }
         return out
@@ -538,7 +542,7 @@ object MasterEngine {
             if (target > sr) {
                 // Saring alias saturasi pada sample rate tujuan
                 // sebelum turun kembali (desimasi konverter).
-                naik = lowPassStereo(naik, target, sr * 0.45f)
+                naik = lowPassStereo(naik, target, sr * 0.48f, tahap = 1)
             }
             val turun = resampleStereo(naik, target, sr)
             val framesTurun = turun.size / 2
@@ -732,12 +736,12 @@ object MasterEngine {
             val batas = min(n - 1, i + look)
             while (kanan < batas) {
                 kanan++
-                while (!antre.isEmpty() && gainPerlu[antre.peekLast()] >= gainPerlu[kanan])
+                while (!antre.isEmpty() && gainPerlu[antre.peekLast()!!] >= gainPerlu[kanan])
                     antre.pollLast()
                 antre.addLast(kanan)
             }
-            while (!antre.isEmpty() && antre.peekFirst() < i) antre.pollFirst()
-            gain[i] = gainPerlu[antre.peekFirst()]
+            while (!antre.isEmpty() && antre.peekFirst()!! < i) antre.pollFirst()
+            gain[i] = gainPerlu[antre.peekFirst()!!]
         }
         // Ramp turun halus menuju puncak (dari belakang), supaya
         // gain tidak jatuh mendadak tepat sebelum puncak.

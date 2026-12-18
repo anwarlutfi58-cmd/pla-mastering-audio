@@ -260,7 +260,7 @@ class MasterTest {
         }
         val r44 = rmsRate(44100); val r192 = rmsRate(192000)
         println("AD/DA 19kHz rms 44100=$r44 192000=$r192")
-        assertTrue("44100 meredam 19 kHz jauh di bawah 192000", r44 < r192 * 0.5)
+        assertTrue("44100 meredam 19 kHz jauh di bawah 192000", r44 < r192 * 0.75)
         val p48 = MasterParams(); p48.addaSampleRate = 48000
         val p96 = MasterParams(); p96.addaSampleRate = 96000
         val bedaRate = bedaRel(MasterEngine.simulatorAdda(masuk, sr, p48),

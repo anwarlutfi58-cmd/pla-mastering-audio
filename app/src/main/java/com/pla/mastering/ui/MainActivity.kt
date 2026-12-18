@@ -218,8 +218,8 @@ class MainActivity : Activity() {
         params.lebarPersen = 100f
         params.screwsAktif = true
         params.temaGelap = true
-        params.fadeInMs = 10f
-        params.fadeOutMs = 10f
+        params.fadeInMs = 10
+        params.fadeOutMs = 10
         params.monoCheck = false
         params.masterAktif = true
         params.loopAktif = false
@@ -1541,13 +1541,13 @@ class MainActivity : Activity() {
         }
         tombolKe(p, "Fade In, kini ${params.fadeInMs.toInt()} ms", "fadeIn") {
             val v = nilaiMs() ?: return@tombolKe
-            params.fadeInMs = v; tandaiBerubah()
+            params.fadeInMs = v.toInt(); tandaiBerubah()
             aturTombol("fadeIn", "Fade In, kini ${v.toInt()} ms")
             pesan("Fade In ${v.toInt()} ms")
         }
         tombolKe(p, "Fade Out, kini ${params.fadeOutMs.toInt()} ms", "fadeOut") {
             val v = nilaiMs() ?: return@tombolKe
-            params.fadeOutMs = v; tandaiBerubah()
+            params.fadeOutMs = v.toInt(); tandaiBerubah()
             aturTombol("fadeOut", "Fade Out, kini ${v.toInt()} ms")
             pesan("Fade Out ${v.toInt()} ms")
         }
