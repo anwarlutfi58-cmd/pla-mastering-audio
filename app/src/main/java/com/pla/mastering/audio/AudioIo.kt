@@ -1,6 +1,7 @@
 package com.pla.mastering.audio
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -97,8 +98,8 @@ object PembacaAudio {
                         val encoding = if (outFormat != null &&
                             outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING))
                             outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
-                        else MediaFormat.ENCODING_PCM_16BIT
-                        if (encoding == MediaFormat.ENCODING_PCM_FLOAT) {
+                        else AudioFormat.ENCODING_PCM_16BIT
+                        if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
                             val fb = buf.asFloatBuffer()
                             val arr = FloatArray(fb.remaining())
                             fb.get(arr)

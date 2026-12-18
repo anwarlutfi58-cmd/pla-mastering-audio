@@ -220,30 +220,30 @@ class MainActivity : Activity() {
     /** Nilai bawaan layar persis spesifikasi situs. */
     private fun terapkanBawaanLayar() {
         params.inputGainDb = 0f
-        params.dcOffsetAktif = true
+        params.dcOffsetAktif = false
         params.dcFreqHz = 15f
         params.outputGainDb = 0f
         params.targetLufs = -14f
-        params.normalizeAktif = true
+        params.normalizeAktif = false
         params.platform = "Custom"
-        params.addaAktif = true
+        params.addaAktif = false
         params.addaSampleRate = 48000
         params.addaKarakter = 0
         params.msSideGain = 1.0f
         params.msAktif = false
-        params.addaAdc = true
-        params.addaDac = true
-        params.loudnessGainAktif = true
+        params.addaAdc = false
+        params.addaDac = false
+        params.loudnessGainAktif = false
         params.loudnessGainDb = 0f
         params.eqAktif = false
         if (params.eqFreqHz.isEmpty()) {
             params.eqFreqHz.addAll(listOf(60f, 250f, 1000f, 4000f, 12000f))
             params.eqGainDb.addAll(listOf(0f, 0f, 0f, 0f, 0f))
         }
-        params.mbAktif = true
-        params.mbLink = true
+        params.mbAktif = false
+        params.mbLink = false
         for (i in params.mbBypass.indices) params.mbBypass[i] = false
-        params.driveAktif = true
+        params.driveAktif = false
         params.driveBypass = false
         params.driveTabung = 0
         params.driveJumlah = 1f
@@ -259,18 +259,18 @@ class MainActivity : Activity() {
         params.hfRasio = 1.4f
         params.hfFrekuensi = 12000f
         params.hfLepasMs = 120f
-        params.limiterAktif = true
+        params.limiterAktif = false
         params.limiterThresholdDb = -0.3f
         params.limiterCeilingDb = -0.3f
         params.limiterReleaseMs = 50f
         params.stereoAktif = false
         params.lebarPersen = 100f
-        params.screwsAktif = true
+        params.screwsAktif = false
         params.temaGelap = true
         params.fadeInMs = 10
         params.fadeOutMs = 10
         params.monoCheck = false
-        params.masterAktif = true
+        params.masterAktif = false
         params.loopAktif = false
     }
 
@@ -560,6 +560,16 @@ class MainActivity : Activity() {
         gulir.setBackgroundColor(warnaLatar())
         wadah.setBackgroundColor(warnaLatar())
 
+        // Tombol tema di pojok kiri atas saja, seperti aslinya.
+        tombolKe(wadah, if (params.temaGelap) "Tema terang"
+            else "Tema gelap", "tema") {
+            params.temaGelap = !params.temaGelap
+            getSharedPreferences("pla-mastering", MODE_PRIVATE).edit()
+                .putBoolean("temaGelap", params.temaGelap).apply()
+            bangunLayar()
+            pesan(if (params.temaGelap) "Tema gelap aktif"
+                else "Tema terang aktif")
+        }
         labelKe(wadah, "PLA Mastering Audio", ukuran = 24f)
         labelKe(wadah, trek?.let {
             "Trek: ${it.nama}, ${fmtWaktu(durasiDetik())}, ${it.sampleRate} Hz"
@@ -678,10 +688,10 @@ class MainActivity : Activity() {
                     for (i in gain.indices) {
                         params.eqGainDb[i] = gain[i].coerceIn(-12f, 12f)
                     }
-                    params.eqAktif = true
                     tandaiBerubah()
                     bangunLayar()
-                    pesan("Karakter referensi disalin ke EQ dan EQ diaktifkan. " +
+                    pesan("Karakter referensi disalin ke EQ. " +
+                        "Centang PARAMETRIC EQ untuk mengaktifkannya. " +
                         gain.joinToString(", ") { fmtDb(it) })
                 }
             } catch (e: Exception) {
@@ -744,9 +754,8 @@ class MainActivity : Activity() {
             { fmtDb(it) }, "loudnessGain") { v ->
             params.loudnessGainDb = v
             if (v > 0f && !params.limiterAktif) {
-                params.limiterAktif = true
-                aturSaklar("limiterAktif", true)
-                pesan("Limiter otomatis aktif di atas 0 dB")
+                pesan("Centang LIMITER sendiri bila ingin " +
+                    "perlindungan di atas 0 dB")
             }
             tandaiBerubah()
         }
@@ -1050,7 +1059,7 @@ class MainActivity : Activity() {
                 aturMb(params.mbGainDb, i, 0f)
                 if (i in params.mbBypass.indices) params.mbBypass[i] = false
             }
-            params.mbLink = true
+            params.mbLink = false
             tandaiBerubah(); bangunLayar()
             pesan("Multiband compressor direset")
         }
@@ -1728,7 +1737,6 @@ class MainActivity : Activity() {
             .setItems(daftar.toTypedArray()) { _, i ->
                 params.platform = PLATFORM_UI[i].first
                 params.targetLufs = PLATFORM_UI[i].second
-                params.normalizeAktif = true
                 tandaiBerubah(); bangunLayar()
                 pesan("Target LUFS ${fmt(params.targetLufs)}, " +
                     "platform ${params.platform}")
