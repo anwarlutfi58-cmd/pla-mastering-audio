@@ -37,6 +37,8 @@ import com.pla.mastering.dsp.MasterParams
 import com.pla.mastering.dsp.PresetMastering
 import com.pla.mastering.dsp.PresetStore
 import com.pla.mastering.dsp.PratinjauRealTime
+import com.pla.mastering.dsp.judulDariNamaBerkas
+import com.pla.mastering.dsp.tombolMasteringAktif
 import com.pla.mastering.dsp.SaranAsisten
 import java.io.File
 import java.util.Locale
@@ -61,7 +63,7 @@ class MainActivity : Activity() {
     private var trek: TrekAudio? = null
     private var referensi: TrekAudio? = null
     private var hasilMaster: FloatArray? = null
-    private var asliSetaraLevel: FloatArray? = null
+    private var gainAsliLevel = 1f
     private var perluProses = true
     @Volatile private var potretParams: MasterParams = MasterParams()
     @Volatile private var perluSeedRiwayat = true
@@ -195,7 +197,10 @@ class MainActivity : Activity() {
         setContentView(gulir)
         bangunLayar()
         mulaiPenandaPosisi()
-        dialogKeamananLaluPanduan()
+        // Persetujuan keamanan + panduan cukup sekali saja,
+        // tidak meminta lagi setiap aplikasi dibuka.
+        if (!pref.getBoolean("persetujuanAwalSelesai", false))
+            dialogKeamananLaluPanduan()
     }
 
     override fun onDestroy() {
@@ -367,6 +372,14 @@ class MainActivity : Activity() {
         induk.addView(b)
         if (kunci != null) tombolDinamis[kunci] = b
         return b
+    }
+
+    /** Nonaktifkan tombol sampai berkas termuat dan judul terbaca. */
+    private fun kunciSampaiTrekDimuat(b: Button, label: String) {
+        val aktif = tombolMasteringAktif(trek != null, trek?.nama)
+        b.isEnabled = aktif
+        if (!aktif) b.contentDescription =
+            "$label, belum aktif, unggah berkas dulu"
     }
 
     private fun aturTombol(kunci: String, teks: String) {
@@ -567,7 +580,9 @@ class MainActivity : Activity() {
                     bangunLayar()
                 }
             }
-            tombolKe(menu, "Menu Export") { dialogExport() }
+            kunciSampaiTrekDimuat(
+                tombolKe(menu, "Menu Export") { dialogExport() },
+                "Menu Export")
         } else {
             labelKe(wadah, "Kelompok $kelompok. " +
                 "Tombol Kembali HP untuk ke menu kelompok.", ukuran = 18f)
@@ -584,40 +599,16 @@ class MainActivity : Activity() {
         tombolKe(p, "Upload") { pilihBerkasAudio(KODE_UPLOAD) }
         tombolKe(p, "Suno (Import from Suno)") { dialogSuno() }
         tombolKe(p, "Suno Bulk") { dialogSunoBulk() }
-        tombolKe(p, "Export") { dialogExport() }
-        tombolKe(p, "Panduan singkat") { dialogPanduan(0) }
-        tombolKe(p, "Preset Sebelumnya") { presetGeser(-1) }
+        kunciSampaiTrekDimuat(
+            tombolKe(p, "Export") { dialogExport() }, "Export")
         pilihanKe(p, "Preset aktif", namaPresetAktif, "presetAktif") {
             dialogPilihPresetAktif()
         }
-        tombolKe(p, "Preset Berikutnya") { presetGeser(1) }
         tombolKe(p, "Buka daftar preset") { dialogDaftarPreset() }
         tombolKe(p, "Kelola Preset") { dialogKelolaPreset() }
         tombolKe(p, "Save preset") { dialogSimpanPreset() }
-        tombolKe(p, "What's New") { dialogWhatsNew() }
-        tombolKe(p, "Dashboard") { dialogDashboard() }
-        tombolKe(p, if (params.temaGelap) "Tema terang" else "Tema gelap",
-            "tema") {
-            params.temaGelap = !params.temaGelap
-            simpanPrefTema()
-            bangunLayar()
-            pesan(if (params.temaGelap) "Tema gelap aktif" else "Tema terang aktif")
-        }
-        tombolKe(p, if (params.screwsAktif) "Screws ON" else "Screws OFF",
-            "screws") {
-            params.screwsAktif = !params.screwsAktif
-            simpanPrefTema()
-            bangunLayar()
-            pesan(if (params.screwsAktif) "Screws ON, sekrup hiasan panel tampil"
-                else "Screws OFF, sekrup hiasan panel disembunyikan")
-        }
     }
 
-    private fun simpanPrefTema() {
-        getSharedPreferences("pla-mastering", MODE_PRIVATE).edit()
-            .putBoolean("temaGelap", params.temaGelap)
-            .putBoolean("screwsAktif", params.screwsAktif).apply()
-    }
 
     private fun bangunInputOutput() {
         val p = panel("INPUT")
@@ -1343,14 +1334,6 @@ class MainActivity : Activity() {
         pesan("Preset $nama dipakai")
     }
 
-    private fun presetGeser(arah: Int) {
-        val daftar = semuaNamaPreset()
-        if (daftar.isEmpty()) return
-        val kini = daftar.indexOf(namaPresetAktif)
-        val berikut = if (kini < 0) 0
-            else (kini + arah + daftar.size) % daftar.size
-        pakaiPreset(daftar[berikut])
-    }
 
     private fun dialogPilihPresetAktif() {
         val daftar = semuaNamaPreset()
@@ -1651,9 +1634,10 @@ class MainActivity : Activity() {
             }
             ketukPreviousTerakhir = kini
         }
-        tombolKe(p, if (sedangMain && !jedaMain) "Pause" else "Play", "playPause") {
-            ketukPlayPause()
-        }
+        kunciSampaiTrekDimuat(
+            tombolKe(p, if (sedangMain && !jedaMain) "Pause" else "Play",
+                "playPause") { ketukPlayPause() },
+            if (sedangMain && !jedaMain) "Pause" else "Play")
         tombolKe(p, "Next, maju 5 detik") {
             lompatKeDetik((posisiDetik() + 5f).coerceAtMost(durasiDetik()))
             pesan("Maju 5 detik, posisi ${fmtWaktu(posisiDetik())}")
@@ -1667,10 +1651,17 @@ class MainActivity : Activity() {
             params.monoCheck = it; potretParams = params.salin(); segarkanAudio()
             pesan(if (it) "MONO check aktif" else "MONO check mati, stereo")
         }
-        saklarKe(p, "Master ON/OFF", params.masterAktif, "masterAktif") {
+        val saklarMaster = saklarKe(p, "Master ON/OFF",
+            params.masterAktif, "masterAktif") {
             params.masterAktif = it; tandaiBerubah(); segarkanAudio()
             pesan(if (it) "Master ON, bunyi hasil mastering"
                 else "Master OFF, bunyi asli")
+        }
+        run {
+            val aktif = tombolMasteringAktif(trek != null, trek?.nama)
+            saklarMaster.isEnabled = aktif
+            if (!aktif) saklarMaster.contentDescription =
+                "Master ON/OFF, belum aktif, unggah berkas dulu"
         }
         tombolKe(p, if (abAsli) "A/B: kini Asli, ketuk untuk Hasil mastering"
             else "A/B: kini Hasil mastering, ketuk untuk Asli", "ab") {
@@ -1684,6 +1675,11 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun tandaiPersetujuanSelesai() {
+        getSharedPreferences("pla-mastering", MODE_PRIVATE).edit()
+            .putBoolean("persetujuanAwalSelesai", true).apply()
+    }
+
     // ---------- dialog pembuka ----------
     private fun dialogKeamananLaluPanduan() {
         AlertDialog.Builder(this)
@@ -1693,6 +1689,7 @@ class MainActivity : Activity() {
                 "lalu naikkan perlahan.")
             .setCancelable(false)
             .setPositiveButton("Saya Mengerti & Lanjutkan") { _, _ ->
+                tandaiPersetujuanSelesai()
                 dialogPanduan(0)
             }
             .show()
@@ -1710,55 +1707,17 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Panduan Singkat ${halaman + 1}/4")
             .setMessage(isi[halaman])
-            .setNegativeButton("Lewati", null)
+            .setNegativeButton("Lewati") { _, _ ->
+                tandaiPersetujuanSelesai()
+            }
             .setPositiveButton("Lanjut") { _, _ ->
                 if (halaman < 3) dialogPanduan(halaman + 1)
+                else tandaiPersetujuanSelesai()
             }
             .show()
     }
 
-    private fun dialogWhatsNew() {
-        dialogInfo("What's New",
-            "Layar mastering lengkap tanpa login: Upload, Suno, Suno Bulk " +
-            "sampai 10 lagu, Reference Track, AD/DA Simulator, Parametric " +
-            "EQ dengan Multiband Compressor, Vintage Drive, AI Mastering " +
-            "Assistant, Compressor, HF Compressor, Limiter, Stereo Imager, " +
-            "20 preset bawaan, preset pribadi tanpa batas, import dan " +
-            "ekspor .ler, Export WAV, MP3, dan FLAC. Semua berfungsi penuh.")
-    }
 
-    private fun dialogDashboard() {
-        val t = trek
-        val isi = buildString {
-            if (t == null) appendLine("Trek: belum ada.")
-            else {
-                appendLine("Trek: ${t.nama}")
-                appendLine("Durasi: ${fmtWaktu(durasiDetik())}, ${t.sampleRate} Hz")
-            }
-            appendLine("Preset aktif: $namaPresetAktif")
-            appendLine("Platform: ${params.platform}, target " +
-                "${fmt(params.targetLufs)} LUFS")
-            val loud = loudHasil
-            if (loud != null) {
-                appendLine("Loudness hasil: Integrated " +
-                    "${fmt(loud.integratedLufs)} LUFS, True Peak " +
-                    "${fmt(loud.truePeakDb)} dBTP, LRA ${fmt(loud.lraLu)} LU")
-            } else appendLine("Loudness hasil: belum diproses.")
-            val asli = loudAsli
-            if (asli != null) appendLine("Loudness asli: Integrated " +
-                "${fmt(asli.integratedLufs)} LUFS")
-            appendLine("Status: " + when {
-                sedangProses -> "sedang memproses"
-                perluProses && t != null -> "perubahan belum diproses"
-                t != null -> "hasil siap"
-                else -> "menunggu trek"
-            })
-            appendLine("Posisi putar: ${fmtWaktu(posisiDetik())}")
-            append("Master: ${if (params.masterAktif) "ON" else "OFF"}, " +
-                "A/B: ${if (abAsli) "Asli" else "Hasil mastering"}")
-        }
-        dialogInfo("Dashboard", isi)
-    }
 
     private fun dialogPilihanTargetLufs(sesudah: () -> Unit = {}) {
         val daftar = PLATFORM_UI.map {
@@ -1792,13 +1751,34 @@ class MainActivity : Activity() {
     }
 
     private fun namaBerkas(uri: Uri): String {
-        contentResolver.query(uri, null, null, null, null)?.use { kursor ->
-            val idx = kursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0 && kursor.moveToFirst()) {
-                kursor.getString(idx)?.let { return it }
+        // Nama tampilan dari pemilih berkas; kegagalan kueri tidak
+        // boleh menghentikan aplikasi atau menghilangkan judul.
+        try {
+            contentResolver.query(uri, null, null, null, null)?.use { kursor ->
+                val idx = kursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && kursor.moveToFirst()) {
+                    kursor.getString(idx)?.takeIf { it.isNotBlank() }
+                        ?.let { return it }
+                }
             }
-        }
-        return "lagu.wav"
+        } catch (_: Exception) {}
+        return uri.lastPathSegment?.substringAfterLast('/')
+            ?.takeIf { it.isNotBlank() } ?: "lagu.wav"
+    }
+
+    /** Judul lagu terbaca TalkBack dari nama berkas/metadata. */
+    private fun judulBerkas(uri: Uri): String {
+        val dariNama = judulDariNamaBerkas(namaBerkas(uri))
+        if (dariNama != "Lagu tanpa judul") return dariNama
+        return try {
+            val r = android.media.MediaMetadataRetriever()
+            try {
+                r.setDataSource(this, uri)
+                val judul = r.extractMetadata(
+                    android.media.MediaMetadataRetriever.METADATA_KEY_TITLE)
+                judul?.takeIf { it.isNotBlank() } ?: dariNama
+            } finally { r.release() }
+        } catch (_: Exception) { dariNama }
     }
 
     private fun ukuranBerkas(uri: Uri): Long {
@@ -1818,7 +1798,7 @@ class MainActivity : Activity() {
     private fun trekBaruDimuat(t: TrekAudio, dariUpload: Boolean) {
         berhentiTotal()
         trek = t
-        hasilMaster = null; asliSetaraLevel = null
+        hasilMaster = null; gainAsliLevel = 1f
         loudHasil = null; spektrumHasil = null
         grKompresorDb = null; reduksiLimiterDb = null
         saranAsisten = null; genreTerdeteksi = ""
@@ -1833,15 +1813,18 @@ class MainActivity : Activity() {
     }
 
     private fun muatBerkasAudio(uri: Uri, kode: Int) {
-        val ukuran = ukuranBerkas(uri)
+        val judul = judulBerkas(uri)
+        val ukuran = try { ukuranBerkas(uri) } catch (_: Exception) { -1L }
         if (ukuran > MAKS_UPLOAD_BYTE) {
             pesan("Berkas terlalu besar, maksimal 200 MB")
             return
         }
-        pesan("Memuat berkas audio")
+        // Judul langsung terbaca sebelum dekode selesai.
+        aturLabel("infoTrek", "Memuat trek: $judul")
+        pesan("Memuat berkas audio: $judul")
         thread {
             try {
-                val t = PembacaAudio.baca(this, uri, namaBerkas(uri))
+                val t = PembacaAudio.baca(this, uri, judul)
                 runOnUiThread {
                     if (kode == KODE_REFERENSI) {
                         referensi = t
@@ -1850,8 +1833,15 @@ class MainActivity : Activity() {
                         pesan("Trek referensi dimuat: ${t.nama}")
                     } else trekBaruDimuat(t, dariUpload = true)
                 }
-            } catch (e: Exception) {
-                runOnUiThread { pesan("Gagal memuat berkas: ${e.message}") }
+            } catch (e: Throwable) {
+                // OutOfMemoryError bukan Exception; tanpa ini aplikasi
+                // terhenti diam-diam saat unggah lagu biasa.
+                runOnUiThread {
+                    aturLabel("infoTrek",
+                        "Gagal memuat trek: $judul")
+                    pesan("Gagal memuat berkas $judul: " +
+                        (e.message ?: "format tidak dikenali"))
+                }
             }
         }
     }
@@ -2130,10 +2120,9 @@ class MainActivity : Activity() {
                 // A/B setara level: asli digeser ke loudness hasil.
                 val geserDb = (loudH.integratedLufs - loudA.integratedLufs)
                     .coerceIn(-24f, 24f)
+                // A/B setara level cukup gain-nya, tanpa menyalin
+                // seluruh lagu sekali lagi ke memori.
                 val g = linearDariDb(geserDb)
-                val asliLevel = FloatArray(t.sampel.size) {
-                    (t.sampel[it] * g).coerceIn(-1f, 1f)
-                }
                 // GR kompresor terukur: bandingkan hasil dengan varian
                 // tanpa kompresor (RMS hasil lawan varian).
                 var gr: Float? = null
@@ -2154,7 +2143,7 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     hasilMaster = hasil
-                    asliSetaraLevel = asliLevel
+                    gainAsliLevel = g
                     loudHasil = loudH; loudAsli = loudA
                     spektrumHasil = spekH; spektrumAsli = spekA
                     korelasiHasil = korelasi
@@ -2165,7 +2154,7 @@ class MainActivity : Activity() {
                     segarkanSemuaMeter()
                     sesudah()
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 runOnUiThread {
                     sedangProses = false
                     aturLabel("statusProses", "Pemrosesan gagal: ${e.message}")
@@ -2288,6 +2277,7 @@ class MainActivity : Activity() {
             else if (abAsli) "Memutar asli, level disetarakan"
             else "Memutar hasil mastering real time")
         thread {
+          try {
             val track = AudioTrack.Builder()
                 .setAudioAttributes(AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -2339,17 +2329,18 @@ class MainActivity : Activity() {
                 val potret = potretParams
                 val blokHasil = when {
                     !potret.masterAktif -> blokAsli
-                    abAsli -> {
-                        val setara = asliSetaraLevel
-                        if (setara != null && setara.size >= (mulai + jumlah) * 2)
-                            setara.copyOfRange(mulai * 2, (mulai + jumlah) * 2)
-                        else blokAsli
+                    abAsli -> FloatArray(blokAsli.size) {
+                        (blokAsli[it] * gainAsliLevel).coerceIn(-1f, 1f)
                     }
                     else -> pratinjau.prosesBlok(blokAsli, potret)
                 }
                 for (i in 0 until jumlah) {
-                    var l = blokHasil[i * 2]
-                    var r = blokHasil[i * 2 + 1]
+                    // Jaga ukuran blok hasil: indeks di luar batas di
+                    // utas pemutar menghentikan aplikasi seketika.
+                    var l = blokHasil.getOrElse(i * 2) { blokAsli[i * 2] }
+                    var r = blokHasil.getOrElse(i * 2 + 1) {
+                        blokAsli[i * 2 + 1]
+                    }
                     if (potret.monoCheck) {
                         val m = (l + r) / 2f; l = m; r = m
                     }
@@ -2369,6 +2360,18 @@ class MainActivity : Activity() {
                     if (selesaiSendiri) pesan("Selesai memutar")
                 }
             }
+          } catch (e: Throwable) {
+            // Kegagalan pemutar dilaporkan, bukan menghentikan
+            // aplikasi tiba-tiba.
+            if (generasi == generasiPutar) {
+                berhentiTotal(pertahankanPosisi = true)
+                runOnUiThread {
+                    aturTombol("playPause", "Play")
+                    pesan("Pemutaran berhenti: " +
+                        (e.message ?: "kesalahan pemutar"))
+                }
+            }
+          }
         }
     }
 
