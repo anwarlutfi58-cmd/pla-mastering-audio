@@ -247,13 +247,15 @@ object MasterEngine {
      *  pita. mbLink=true mengikat detektor kiri/kanan (gain sama
      *  untuk kedua kanal); false berarti tiap kanal sendiri. */
     fun kompresorMultiband(input: FloatArray, sr: Int, p: MasterParams): FloatArray {
-        val pita = Array(5) { FloatArray(input.size) }
-        // Crossover bertingkat: LOW | sisa -> LOW-MID | sisa -> dst.
+        // Hemat memori: SATU penampung pita dipakai ulang dan
+        // langsung dijumlahkan ke keluaran. Cara lama menampung
+        // 5 pita penuh + sisa + berikut sekaligus (7 salinan lagu)
+        // sehingga unggah lagu biasa kehabisan memori di HP.
+        val out = FloatArray(input.size)
+        val pita = FloatArray(input.size)
         var sisa = input.copyOf()
         var batasBawah = 40f
         for (b in 0..3) {
-            // Crossover Linkwitz-Riley orde-4: dua biquad Butterworth
-            // bertingkat, jumlah pita rata tanpa lubang fase.
             val f = p.mbCrossover[b].coerceIn(batasBawah, 16000f)
             batasBawah = f * 1.2f
             val lpL = arrayOf(Biquad.lowPass(sr, f), Biquad.lowPass(sr, f))
@@ -263,23 +265,24 @@ object MasterEngine {
             val berikut = FloatArray(input.size)
             var i = 0
             while (i + 1 < sisa.size) {
-                pita[b][i] = lpL[1].proses(lpL[0].proses(sisa[i]))
-                pita[b][i + 1] = lpR[1].proses(lpR[0].proses(sisa[i + 1]))
+                pita[i] = lpL[1].proses(lpL[0].proses(sisa[i]))
+                pita[i + 1] = lpR[1].proses(lpR[0].proses(sisa[i + 1]))
                 berikut[i] = hpL[1].proses(hpL[0].proses(sisa[i]))
                 berikut[i + 1] = hpR[1].proses(hpR[0].proses(sisa[i + 1]))
                 i += 2
             }
             sisa = berikut
-        }
-        sisa.copyInto(pita[4])
-        val out = FloatArray(input.size)
-        for (b in 0..4) {
             if (!p.mbBypass[b]) {
-                kompresPita(pita[b], sr, p.mbAmbangDb[b], p.mbRasio[b],
+                kompresPita(pita, sr, p.mbAmbangDb[b], p.mbRasio[b],
                     p.mbGainDb[b], p.mbLink)
             }
-            for (i in out.indices) out[i] += pita[b][i]
+            for (j in out.indices) out[j] += pita[j]
         }
+        if (!p.mbBypass[4]) {
+            kompresPita(sisa, sr, p.mbAmbangDb[4], p.mbRasio[4],
+                p.mbGainDb[4], p.mbLink)
+        }
+        for (j in out.indices) out[j] += sisa[j]
         return out
     }
 

@@ -140,3 +140,40 @@ class UnggahPutarTest {
         assertTrue(tombolMasteringAktif(true, "Lagu Bos"))
     }
 }
+
+/** Ekspor semua format benar-benar tertulis dan terbaca lagi. */
+class EksporFormatTest {
+    @Test
+    fun wavMp3FlacTertulisDanTerbaca() {
+        val sr = 44100
+        val masuk = FloatArray(sr * 2 * 2) { i ->
+            (0.5 * sin(2 * PI * 440.0 * (i / 2) / sr)).toFloat()
+        }
+        for (bit in listOf(16, 24, 32)) {
+            val out = java.io.ByteArrayOutputStream()
+            com.pla.mastering.audio.PenulisWav.tulis(out, masuk, sr, bit)
+            val b = out.toByteArray()
+            assertTrue("WAV $bit ukuran", b.size > 44)
+            assertEquals("RIFF", String(b.copyOfRange(0, 4)))
+        }
+        val mp3 = java.io.ByteArrayOutputStream()
+        com.pla.mastering.audio.PenulisMp3.tulis(mp3, masuk, sr, 320, "Uji", null)
+        assertTrue("MP3 tertulis", mp3.size() > 1000)
+        for (bit in listOf(16, 24)) {
+            val flac = java.io.ByteArrayOutputStream()
+            com.pla.mastering.audio.PenulisFlac.tulis(flac, masuk, sr, bit)
+            assertTrue("FLAC $bit tertulis", flac.size() > 1000)
+            assertEquals("fLaC", String(flac.toByteArray().copyOfRange(0, 4)))
+        }
+        // Multiband lagu 4 menit: jalur hemat memori tetap bunyi.
+        val panjang = FloatArray(44100 * 240 * 2) { i ->
+            (0.4 * sin(2 * PI * 220.0 * (i / 2) / 44100)).toFloat()
+        }
+        val hasil = MasterEngine.proses(panjang, 44100,
+            PresetMastering.presetBawaan("Default"))
+        assertEquals(panjang.size, hasil.size)
+        var energi = 0.0
+        for (v in hasil) energi += v * v
+        assertTrue("multiband panjang bunyi", energi > 0.0)
+    }
+}
