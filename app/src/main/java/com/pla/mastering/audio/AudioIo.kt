@@ -18,6 +18,17 @@ object PembacaAudio {
     fun baca(context: Context, uri: Uri, nama: String): TrekAudio {
         val extractor = MediaExtractor()
         extractor.setDataSource(context, uri, null)
+        return dekode(extractor, nama)
+    }
+
+    /** Baca berkas audio di penyimpanan (mis. hasil unduhan Suno). */
+    fun bacaBerkas(berkas: java.io.File, nama: String): TrekAudio {
+        val extractor = MediaExtractor()
+        extractor.setDataSource(berkas.absolutePath)
+        return dekode(extractor, nama)
+    }
+
+    private fun dekode(extractor: MediaExtractor, nama: String): TrekAudio {
         var trek = -1
         var format: MediaFormat? = null
         for (i in 0 until extractor.trackCount) {

@@ -77,5 +77,7 @@ tasks.withType<Test> {
     }
 
 dependencies {
+    // Inti encoder MP3 LAME (port Java murni, LGPL-3.0), commit persis.
+    implementation("com.github.nwaldispuehl:java-lame:0383c5d82e5f3d0acab347498743a74e9e69d256")
     testImplementation("junit:junit:4.13.2")
 }

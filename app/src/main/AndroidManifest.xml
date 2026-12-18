@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Hanya untuk impor/unduh Suno publik; mastering tetap lokal. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:label="PLA Mastering Audio"
         android:allowBackup="false"
