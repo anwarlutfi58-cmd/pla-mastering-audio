@@ -187,7 +187,8 @@ class MainActivity : Activity() {
         terapkanBawaanLayar()
         val pref = getSharedPreferences("pla-mastering", MODE_PRIVATE)
         params.temaGelap = pref.getBoolean("temaGelap", params.temaGelap)
-        params.screwsAktif = pref.getBoolean("screwsAktif", params.screwsAktif)
+        // Sekrup hiasan dibuang tuntas: tidak dipulihkan dari simpanan lama.
+        params.screwsAktif = false
         gulir = ScrollView(this)
         wadah = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -325,14 +326,11 @@ class MainActivity : Activity() {
                 topMargin = 20; bottomMargin = 4
             }
         }
-        val sekrup = if (params.screwsAktif) "◉ " else ""
-        val sekrupAkhir = if (params.screwsAktif) " ◉" else ""
         p.addView(TextView(this).apply {
-            text = "$sekrup$judulPanel$sekrupAkhir"
+            text = judulPanel
             textSize = 20f
             setTextColor(warnaTeks())
-            contentDescription = "Panel $judulPanel" +
-                if (params.screwsAktif) ", sekrup hiasan ON" else ", sekrup hiasan OFF"
+            contentDescription = "Panel $judulPanel"
             setPadding(0, 4, 0, 12)
         })
         wadah.addView(p)
