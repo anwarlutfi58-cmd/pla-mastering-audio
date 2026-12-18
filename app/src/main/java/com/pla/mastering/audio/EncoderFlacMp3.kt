@@ -88,7 +88,7 @@ object PenulisFlac {
 
     /** Nomor frame dikodekan gaya UTF-8 FLAC (sampai 36 bit). */
     fun kodeUtf8Flac(nilai: Int): ByteArray {
-        val v = nilai.toLong()
+        val v = nilai
         return when {
             v < 0x80 -> byteArrayOf(v.toByte())
             v < 0x800 -> byteArrayOf(
