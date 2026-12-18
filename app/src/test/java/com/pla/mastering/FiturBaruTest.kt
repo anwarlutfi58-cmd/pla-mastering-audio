@@ -232,10 +232,13 @@ class FiturBaruTest {
         println(saran.penjelasan.joinToString("\n"))
         assertTrue("penjelasan banyak dan berangka", saran.penjelasan.size >= 5)
         assertTrue(saran.penjelasan.all { it.any { c -> c.isDigit() } })
-        assertEquals(-1.0f, saran.params.limiterCeilingDb, 0.001f)
+        assertEquals(-0.3f, saran.params.limiterCeilingDb, 0.001f)
+        assertEquals(-0.3f, saran.params.limiterThresholdDb, 0.001f)
+        assertTrue("EQ saran diaktifkan", saran.params.eqAktif)
         assertTrue("treble lagu gelap dinaikkan", saran.params.eqGainDb[4] > 0f)
         assertTrue("mono dilebarkan", saran.params.lebarPersen >= 120f)
-        assertTrue(saran.params.targetLufsAktif)
+        assertTrue("stereo imager diaktifkan", saran.params.stereoAktif)
+        assertTrue(saran.params.normalizeAktif)
         // Lagu sangat lebar anti-fase harus disempitkan
         val lebar = nada(440.0, 2.0, 0.4f)
         for (i in 0 until lebar.size / 2) lebar[i * 2 + 1] = -lebar[i * 2]

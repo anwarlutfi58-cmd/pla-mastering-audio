@@ -1,13 +1,20 @@
 package com.pla.mastering.ui
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
+import android.text.InputType
+import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -16,849 +23,1971 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import com.pla.mastering.audio.InfoSuno
 import com.pla.mastering.audio.PembacaAudio
 import com.pla.mastering.audio.PenulisFlac
-import com.pla.mastering.audio.PenulisM4a
 import com.pla.mastering.audio.PenulisMp3
 import com.pla.mastering.audio.PenulisWav
 import com.pla.mastering.audio.Suno
-import com.pla.mastering.audio.TautanYouTube
 import com.pla.mastering.audio.TrekAudio
 import com.pla.mastering.dsp.AsistenMastering
+import com.pla.mastering.dsp.HasilLoudness
 import com.pla.mastering.dsp.MasterEngine
 import com.pla.mastering.dsp.MasterParams
 import com.pla.mastering.dsp.PresetMastering
 import com.pla.mastering.dsp.PresetStore
 import com.pla.mastering.dsp.SaranAsisten
 import java.io.File
-import java.io.FileOutputStream
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
+import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.sqrt
 
-/** PLA Mastering Audio — mastering langsung di HP, tanpa login.
- *  Audio berkas tidak diunggah ke mana pun; internet hanya dipakai
- *  bila pengguna sendiri mengimpor/mengunduh lagu Suno publik.
- *  Daftar vertikal rapi, tiap alat menunya sendiri, label TalkBack
- *  jelas satu kali baca. */
+private const val LANGKAH_GESER = 1000
+
+/** PLA Mastering Audio — layar mastering sama seperti masteraudio.pro
+ *  di dalam login, semua berfungsi, tanpa login. Daftar vertikal,
+ *  teks Indonesia, label TalkBack jelas tiap kontrol beserta nilai.
+ *  Yang terkunci Pro di situs (Suno Bulk, Reference Track) di sini
+ *  berfungsi penuh. Semua pemrosesan lokal di HP. */
 class MainActivity : Activity() {
+
+    // ---------- keadaan ----------
+    private var params: MasterParams = MasterParams()
+    private var namaPresetAktif = "Default"
     private var trek: TrekAudio? = null
     private var referensi: TrekAudio? = null
-    private var params = MasterParams()
-    private var genreDipilih = "Umum"
-    private var modeSeimbang = true
-    private var putarAsli = false
-    private var loopAktif = false
-    private var cuplikanDetik = 15
-    private var bitEkspor = 24
-    private var formatEkspor = "WAV"
-    private var flacBit = 24
-    private val antreanBulk = ArrayList<Uri>()
-    @Volatile private var sedangPutar = false
-    private var jalur: AudioTrack? = null
-    private lateinit var wadah: LinearLayout
-    private var halaman = "Beranda"
-    private var tautanSuno = ""
-    private var infoSuno: InfoSuno? = null
-    private var aksiSunoTertunda = ""
-    private var tautanYouTube = ""
+    private var hasilMaster: FloatArray? = null
+    private var asliSetaraLevel: FloatArray? = null
+    private var perluProses = true
+    @Volatile private var sedangProses = false
+    private var loudHasil: HasilLoudness? = null
+    private var loudAsli: HasilLoudness? = null
+    private var spektrumHasil: FloatArray? = null
+    private var spektrumAsli: FloatArray? = null
+    private var korelasiHasil = 0f
+    private var grKompresorDb: Float? = null
+    private var reduksiLimiterDb: Float? = null
     private var saranAsisten: SaranAsisten? = null
+    private var genreTerdeteksi = ""
+    private var modeFase = "L/R"
+    private var zoomWaveform = 1.0f
+    private var wilayahAwalDetik = 0f
+    private var wilayahAkhirDetik = 0f
+    private var abAsli = false
+    private var formatEkspor = "WAV"
+    private var bitEkspor = 24
+    private var flacBit = 24
+    private var bulkFormat = "WAV"
+    private var tautanBulkTertunda: List<String> = emptyList()
+    private var namaEksporLer = "Default"
+
+    // ---------- pemutar ----------
+    @Volatile private var sedangMain = false
+    @Volatile private var jedaMain = false
+    @Volatile private var posisiFrame = 0L
+    @Volatile private var generasiPutar = 0
+    private var jalur: AudioTrack? = null
+    private var ketukPreviousTerakhir = 0L
+    private val penangan = Handler(Looper.getMainLooper())
+
+    // ---------- tampilan ----------
+    private lateinit var gulir: ScrollView
+    private lateinit var wadah: LinearLayout
+    private val labelDinamis = HashMap<String, TextView>()
+    private val tombolDinamis = HashMap<String, Button>()
+    private val saklarDinamis = HashMap<String, Switch>()
+    private val geserDinamis = HashMap<String, GeserRef>()
+    private var menjagaSaklar = false
+    private var seekPosisi: SeekBar? = null
+    private var seekPosisiDigeser = false
+
+    private class GeserRef(
+        val label: String, val min: Float, val maks: Float,
+        val logSkala: Boolean, val format: (Float) -> String,
+        val teks: TextView, val seek: SeekBar,
+        var nilai: Float, val ubah: (Float) -> Unit
+    ) {
+        fun segarkanLabel() {
+            val t = "$label: ${format(nilai)}"
+            teks.text = t
+            teks.contentDescription = t
+            seek.contentDescription = "$label, ${format(nilai)}"
+        }
+        fun keProgress(v: Float): Int {
+            val f = if (logSkala) {
+                val a = log10(min.toDouble()); val b = log10(maks.toDouble())
+                ((log10(v.coerceIn(min, maks).toDouble()) - a) / (b - a)).toFloat()
+            } else (v - min) / (maks - min)
+            return (f * LANGKAH_GESER).toInt().coerceIn(0, LANGKAH_GESER)
+        }
+        fun dariProgress(p: Int): Float {
+            val f = p.toFloat() / LANGKAH_GESER
+            return if (logSkala) {
+                val a = log10(min.toDouble()); val b = log10(maks.toDouble())
+                10.0.pow(a + (b - a) * f).toFloat()
+            } else min + (maks - min) * f
+        }
+        fun aturNilai(v: Float, panggilUbah: Boolean) {
+            nilai = v.coerceIn(min, maks)
+            seek.progress = keProgress(nilai)
+            segarkanLabel()
+            if (panggilUbah) ubah(nilai)
+        }
+    }
 
     private val penyimpanPreset: PresetStore
         get() = PresetStore(File(filesDir, "preset-mastering"))
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        migrasiPresetLama()
-        val gulir = ScrollView(this)
+        params = try { PresetMastering.presetBawaan("Default") }
+            catch (_: Exception) { MasterParams() }
+        terapkanBawaanLayar()
+        val pref = getSharedPreferences("pla-mastering", MODE_PRIVATE)
+        params.temaGelap = pref.getBoolean("temaGelap", params.temaGelap)
+        params.screwsAktif = pref.getBoolean("screwsAktif", params.screwsAktif)
+        gulir = ScrollView(this)
         wadah = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 32)
+            setPadding(28, 28, 28, 48)
         }
         gulir.addView(wadah)
         setContentView(gulir)
-        tampilBeranda()
+        bangunLayar()
+        mulaiPenandaPosisi()
+        dialogKeamananLaluPanduan()
     }
 
-    override fun onDestroy() { berhenti(); super.onDestroy() }
+    override fun onDestroy() {
+        berhentiTotal()
+        penangan.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
 
-    /** Preset tunggal versi lama dipindah jadi preset bernama,
-     *  tidak hilang. */
-    private fun migrasiPresetLama() {
-        val lama = File(filesDir, "preset-mastering.txt")
-        if (lama.exists()) {
-            try {
-                val store = penyimpanPreset
-                if (!store.ada("Preset Saya Lama")) {
-                    store.simpan("Preset Saya Lama",
-                        MasterParams.dariTeks(lama.readText()))
-                }
-                lama.delete()
-            } catch (_: Exception) {}
+    /** Nilai bawaan layar persis spesifikasi situs. */
+    private fun terapkanBawaanLayar() {
+        params.inputGainDb = 0f
+        params.dcOffsetAktif = true
+        params.dcFreqHz = 15f
+        params.outputGainDb = 0f
+        params.targetLufs = -14f
+        params.normalizeAktif = true
+        params.platform = "Custom"
+        params.addaAktif = true
+        params.addaSampleRate = 48000
+        params.addaKarakter = 0
+        params.msSideGain = 1.0f
+        params.msAktif = false
+        params.addaAdc = true
+        params.addaDac = true
+        params.loudnessGainAktif = true
+        params.loudnessGainDb = 0f
+        params.eqAktif = false
+        if (params.eqFreqHz.isEmpty()) {
+            params.eqFreqHz.addAll(listOf(60f, 250f, 1000f, 4000f, 12000f))
+            params.eqGainDb.addAll(listOf(0f, 0f, 0f, 0f, 0f))
         }
+        params.mbAktif = true
+        params.mbLink = true
+        for (i in params.mbBypass.indices) params.mbBypass[i] = false
+        params.driveAktif = true
+        params.driveBypass = false
+        params.driveTabung = 0
+        params.driveJumlah = 1f
+        params.driveDensity = 2f
+        params.compAktif = false
+        params.compThreshDb = -18f
+        params.compRatio = 4f
+        params.compAttackMs = 10f
+        params.compReleaseMs = 100f
+        params.compOutputDb = 0f
+        params.hfAktif = false
+        params.hfAmbangDb = -18f
+        params.hfRasio = 1.4f
+        params.hfFrekuensi = 12000f
+        params.hfLepasMs = 120f
+        params.limiterAktif = true
+        params.limiterThresholdDb = -0.3f
+        params.limiterCeilingDb = -0.3f
+        params.limiterReleaseMs = 50f
+        params.stereoAktif = false
+        params.lebarPersen = 100f
+        params.screwsAktif = true
+        params.temaGelap = true
+        params.fadeInMs = 10f
+        params.fadeOutMs = 10f
+        params.monoCheck = false
+        params.masterAktif = true
+        params.loopAktif = false
     }
+
+    // ---------- warna tema ----------
+    private fun warnaLatar() = if (params.temaGelap) Color.parseColor("#121212")
+        else Color.parseColor("#FAFAFA")
+    private fun warnaPanel() = if (params.temaGelap) Color.parseColor("#1E1E1E")
+        else Color.parseColor("#FFFFFF")
+    private fun warnaTeks() = if (params.temaGelap) Color.parseColor("#F2F2F2")
+        else Color.parseColor("#111111")
+    private fun warnaTombol() = if (params.temaGelap) Color.parseColor("#2C2C2C")
+        else Color.parseColor("#E6E6E6")
+    private fun warnaAksen() = if (params.temaGelap) Color.parseColor("#4FC3F7")
+        else Color.parseColor("#1565C0")
+
+    private fun pesan(teks: String) =
+        Toast.makeText(this, teks, Toast.LENGTH_LONG).show()
+
+    private fun tandaiBerubah() {
+        perluProses = true
+        aturLabel("statusProses",
+            if (trek == null) "Belum ada trek. Upload atau impor Suno dulu."
+            else "Perubahan belum diproses. Ketuk Play untuk memproses dan mendengar.")
+    }
+
+    private fun fmt(v: Float, desimal: Int = 1): String =
+        String.format(Locale.US, "%.${desimal}f", v)
+    private fun fmtDb(v: Float): String = "${fmt(v)} dB"
+    private fun fmtHz(v: Float): String =
+        if (v >= 1000f) "${fmt(v / 1000f)} kHz" else "${v.toInt()} Hz"
+    private fun fmtWaktu(detik: Float): String {
+        val total = detik.toInt().coerceAtLeast(0)
+        return String.format(Locale.US, "%d:%02d", total / 60, total % 60)
+    }
+    private fun dbDariLinear(x: Float): Float =
+        if (x <= 1e-9f) -120f else (20f * log10(x.toDouble())).toFloat()
+    private fun linearDariDb(db: Float): Float = 10f.pow(db / 20f)
 
     // ---------- pembantu tampilan ----------
-    private fun bersih() { wadah.removeAllViews() }
-    private fun judul(teks: String) {
-        wadah.addView(TextView(this).apply {
-            text = teks; textSize = 22f
+    private fun panel(judulPanel: String): LinearLayout {
+        val p = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(warnaPanel())
+            setPadding(24, 18, 24, 18)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = 20; bottomMargin = 4
+            }
+        }
+        val sekrup = if (params.screwsAktif) "◉ " else ""
+        val sekrupAkhir = if (params.screwsAktif) " ◉" else ""
+        p.addView(TextView(this).apply {
+            text = "$sekrup$judulPanel$sekrupAkhir"
+            textSize = 20f
+            setTextColor(warnaTeks())
+            contentDescription = "Panel $judulPanel" +
+                if (params.screwsAktif) ", sekrup hiasan ON" else ", sekrup hiasan OFF"
+            setPadding(0, 4, 0, 12)
+        })
+        wadah.addView(p)
+        return p
+    }
+
+    private fun labelKe(induk: LinearLayout, teks: String, kunci: String? = null,
+                        ukuran: Float = 16f): TextView {
+        val tv = TextView(this).apply {
+            text = teks; textSize = ukuran
+            setTextColor(warnaTeks())
             contentDescription = teks
-            setPadding(0, 24, 0, 12)
-        })
-    }
-    private fun keterangan(teks: String) {
-        wadah.addView(TextView(this).apply {
-            text = teks; textSize = 16f; contentDescription = teks
             setPadding(0, 8, 0, 8)
-        })
+        }
+        induk.addView(tv)
+        if (kunci != null) labelDinamis[kunci] = tv
+        return tv
     }
-    private fun tombol(teks: String, aksi: () -> Unit) {
-        wadah.addView(Button(this).apply {
-            text = teks; contentDescription = teks; textSize = 18f
+
+    private fun aturLabel(kunci: String, teks: String) {
+        labelDinamis[kunci]?.let { it.text = teks; it.contentDescription = teks }
+    }
+
+    private fun tombolKe(induk: LinearLayout, teks: String, kunci: String? = null,
+                         aksi: () -> Unit): Button {
+        val b = Button(this).apply {
+            text = teks; contentDescription = teks; textSize = 17f
+            setTextColor(warnaTeks())
+            setBackgroundColor(warnaTombol())
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(24, 18, 24, 18)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 8 }
             setOnClickListener { aksi() }
-        })
+        }
+        induk.addView(b)
+        if (kunci != null) tombolDinamis[kunci] = b
+        return b
     }
-    private fun saklar(label: String, nilai: Boolean, ubah: (Boolean) -> Unit) {
-        wadah.addView(Switch(this).apply {
-            text = label; isChecked = nilai; textSize = 18f
-            contentDescription = label
-            setOnCheckedChangeListener { _, v -> ubah(v) }
-        })
+
+    private fun aturTombol(kunci: String, teks: String) {
+        tombolDinamis[kunci]?.let { it.text = teks; it.contentDescription = teks }
     }
-    private fun kolomTeks(label: String, awal: String, ubah: (String) -> Unit): EditText {
-        keterangan(label)
-        val kolom = EditText(this).apply {
+
+    private fun saklarKe(induk: LinearLayout, label: String, nilai: Boolean,
+                         kunci: String? = null, ubah: (Boolean) -> Unit): Switch {
+        val s = Switch(this).apply {
+            text = label; isChecked = nilai; textSize = 17f
+            setTextColor(warnaTeks())
+            contentDescription = "$label, ${if (nilai) "ON" else "OFF"}"
+            setPadding(0, 12, 0, 12)
+            setOnCheckedChangeListener { _, v ->
+                contentDescription = "$label, ${if (v) "ON" else "OFF"}"
+                if (!menjagaSaklar) ubah(v)
+            }
+        }
+        induk.addView(s)
+        if (kunci != null) saklarDinamis[kunci] = s
+        return s
+    }
+
+    private fun aturSaklar(kunci: String, nilai: Boolean) {
+        val s = saklarDinamis[kunci] ?: return
+        menjagaSaklar = true
+        s.isChecked = nilai
+        menjagaSaklar = false
+    }
+
+    private fun geserKe(induk: LinearLayout, label: String, min: Float, maks: Float,
+                        nilai: Float, format: (Float) -> String,
+                        kunci: String? = null, logSkala: Boolean = false,
+                        ubah: (Float) -> Unit): GeserRef {
+        val teks = TextView(this).apply {
+            textSize = 16f; setTextColor(warnaTeks()); setPadding(0, 10, 0, 0)
+        }
+        induk.addView(teks)
+        val seek = SeekBar(this).apply {
+            max = LANGKAH_GESER
+            progressTintList = ColorStateList.valueOf(warnaAksen())
+            thumbTintList = ColorStateList.valueOf(warnaAksen())
+            setPadding(24, 12, 24, 12)
+        }
+        induk.addView(seek)
+        val ref = GeserRef(label, min, maks, logSkala, format, teks, seek,
+            nilai.coerceIn(min, maks), ubah)
+        seek.progress = ref.keProgress(ref.nilai)
+        ref.segarkanLabel()
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, dariPengguna: Boolean) {
+                if (!dariPengguna) return
+                ref.nilai = ref.dariProgress(p)
+                ref.segarkanLabel()
+                ubah(ref.nilai)
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        if (kunci != null) geserDinamis[kunci] = ref
+        return ref
+    }
+
+    /** Tombol pilihan: ketuk membuka daftar pilih (dropdown). */
+    private fun pilihanKe(induk: LinearLayout, label: String, nilaiKini: String,
+                          kunci: String? = null,
+                          buka: () -> Unit): Button =
+        tombolKe(induk, "$label: $nilaiKini. Ketuk untuk memilih", kunci) { buka() }
+
+    private fun dialogPilih(judulDialog: String, daftar: List<String>,
+                            terpilih: Int, pilih: (Int) -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle(judulDialog)
+            .setSingleChoiceItems(daftar.toTypedArray(), terpilih) { d, i ->
+                d.dismiss(); pilih(i)
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun dialogInfo(judulDialog: String, isi: String) {
+        AlertDialog.Builder(this)
+            .setTitle(judulDialog)
+            .setMessage(isi)
+            .setPositiveButton("Tutup", null)
+            .show()
+    }
+
+    private fun kolomDialog(label: String, awal: String = "",
+                            multiBaris: Boolean = false,
+                            angka: Boolean = false): EditText =
+        EditText(this).apply {
             setText(awal)
             hint = label
             contentDescription = label
             textSize = 17f
-            setSingleLine(false)
+            setTextColor(warnaTeks())
+            setHintTextColor(warnaTeks())
+            if (multiBaris) { setSingleLine(false); minLines = 4 }
+            if (angka) inputType = InputType.TYPE_CLASS_NUMBER or
+                InputType.TYPE_NUMBER_FLAG_DECIMAL
         }
-        wadah.addView(kolom)
-        kolom.setOnFocusChangeListener { _, fokus ->
-            if (!fokus) ubah(kolom.text.toString())
-        }
-        return kolom
+
+    // ---------- layar utama ----------
+    private fun bangunLayar() {
+        val posisiGulir = if (::gulir.isInitialized) gulir.scrollY else 0
+        labelDinamis.clear(); tombolDinamis.clear()
+        saklarDinamis.clear(); geserDinamis.clear()
+        wadah.removeAllViews()
+        gulir.setBackgroundColor(warnaLatar())
+        wadah.setBackgroundColor(warnaLatar())
+
+        labelKe(wadah, "PLA Mastering Audio", ukuran = 24f)
+        labelKe(wadah, trek?.let {
+            "Trek: ${it.nama}, ${fmtWaktu(durasiDetik())}, ${it.sampleRate} Hz"
+        } ?: "Belum ada trek. Upload atau impor Suno dulu.", "infoTrek")
+        labelKe(wadah, if (perluProses && trek != null)
+            "Perubahan belum diproses. Ketuk Play untuk memproses dan mendengar."
+            else if (trek == null) "Siap."
+            else "Hasil mastering siap didengar.", "statusProses")
+
+        bangunBilahAtas()
+        bangunInputOutput()
+        bangunReferensi()
+        bangunAdda()
+        bangunLoudnessGain()
+        bangunWaveformSpektrumFase()
+        bangunLoudnessMeter()
+        bangunEqMultiband()
+        bangunDrive()
+        bangunAsisten()
+        bangunKompresor()
+        bangunHf()
+        bangunLimiter()
+        bangunStereo()
+        bangunPreset()
+        bangunTransport()
+
+        gulir.post { gulir.scrollTo(0, posisiGulir) }
+        segarkanSemuaMeter()
     }
-    private fun geser(label: String, min: Float, maks: Float, nilai: Float,
-                      satuan: String, ubah: (Float) -> Unit) {
-        val teksNilai = TextView(this).apply { textSize = 17f }
-        fun segarkan(v: Float) {
-            val tampil = if (v == v.toInt().toFloat()) v.toInt().toString()
-                else String.format("%.1f", v)
-            teksNilai.text = "$label: $tampil $satuan"
-            teksNilai.contentDescription = "$label, $tampil $satuan"
+
+    private fun bangunBilahAtas() {
+        val p = panel("Menu Utama")
+        tombolKe(p, "Upload") { pilihBerkasAudio(KODE_UPLOAD) }
+        tombolKe(p, "Suno (Import from Suno)") { dialogSuno() }
+        tombolKe(p, "Suno Bulk") { dialogSunoBulk() }
+        tombolKe(p, "Export") { dialogExport() }
+        tombolKe(p, "Panduan singkat") { dialogPanduan(0) }
+        tombolKe(p, "Preset Sebelumnya") { presetGeser(-1) }
+        pilihanKe(p, "Preset aktif", namaPresetAktif, "presetAktif") {
+            dialogPilihPresetAktif()
         }
-        segarkan(nilai)
-        wadah.addView(teksNilai)
-        val langkah = 200
-        wadah.addView(SeekBar(this).apply {
-            max = langkah
-            progress = (((nilai - min) / (maks - min)) * langkah).toInt().coerceIn(0, langkah)
-            contentDescription = label
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, dariPengguna: Boolean) {
-                    val v = min + (maks - min) * p / langkah
-                    segarkan(v)
-                    if (dariPengguna) ubah(v)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        })
+        tombolKe(p, "Preset Berikutnya") { presetGeser(1) }
+        tombolKe(p, "Buka daftar preset") { dialogDaftarPreset() }
+        tombolKe(p, "Kelola Preset") { dialogKelolaPreset() }
+        tombolKe(p, "Save preset") { dialogSimpanPreset() }
+        tombolKe(p, "What's New") { dialogWhatsNew() }
+        tombolKe(p, "Dashboard") { dialogDashboard() }
+        tombolKe(p, if (params.temaGelap) "Tema terang" else "Tema gelap",
+            "tema") {
+            params.temaGelap = !params.temaGelap
+            simpanPrefTema()
+            bangunLayar()
+            pesan(if (params.temaGelap) "Tema gelap aktif" else "Tema terang aktif")
+        }
+        tombolKe(p, if (params.screwsAktif) "Screws ON" else "Screws OFF",
+            "screws") {
+            params.screwsAktif = !params.screwsAktif
+            simpanPrefTema()
+            bangunLayar()
+            pesan(if (params.screwsAktif) "Screws ON, sekrup hiasan panel tampil"
+                else "Screws OFF, sekrup hiasan panel disembunyikan")
+        }
     }
-    private fun pilihan(label: String, daftar: List<String>, terpilih: String,
-                        ubah: (String) -> Unit) {
-        keterangan("$label: $terpilih")
-        for (item in daftar) {
-            tombol(if (item == terpilih) "$item, terpilih" else item) {
-                ubah(item); tampilHalaman()
+
+    private fun simpanPrefTema() {
+        getSharedPreferences("pla-mastering", MODE_PRIVATE).edit()
+            .putBoolean("temaGelap", params.temaGelap)
+            .putBoolean("screwsAktif", params.screwsAktif).apply()
+    }
+
+    private fun bangunInputOutput() {
+        val p = panel("INPUT")
+        val gainMasuk = geserKe(p, "Input Gain", -24f, 24f, params.inputGainDb,
+            { fmtDb(it) }, "inputGain") {
+            params.inputGainDb = it; tandaiBerubah()
+        }
+        tombolKe(p, "Reset Input Gain ke 0 dB") {
+            gainMasuk.aturNilai(0f, true); pesan("Input Gain 0 dB")
+        }
+        saklarKe(p, "DC OFFSET / High-pass 15 Hz", params.dcOffsetAktif) {
+            params.dcOffsetAktif = it; params.dcFreqHz = 15f; tandaiBerubah()
+        }
+        labelKe(p, "METERS L/R: belum ada trek.", "meterLR")
+
+        val o = panel("OUTPUT")
+        geserKe(o, "Output Gain", -24f, 24f, params.outputGainDb,
+            { fmtDb(it) }, "outputGain") {
+            params.outputGainDb = it; tandaiBerubah()
+        }
+        geserKe(o, "Target LUFS", -60f, 0f, params.targetLufs,
+            { "${fmt(it)} LUFS" }, "targetLufs") {
+            params.targetLufs = it; tandaiBerubah()
+        }
+        saklarKe(o, "Normalize", params.normalizeAktif) {
+            params.normalizeAktif = it; tandaiBerubah()
+        }
+        pilihanKe(o, "Quality Mode", NAMA_KUALITAS[params.qualityMode.coerceIn(0, 2)],
+            "qualityMode") {
+            dialogPilih("Quality Mode", NAMA_KUALITAS.toList(),
+                params.qualityMode.coerceIn(0, 2)) { i ->
+                params.qualityMode = i
+                aturTombol("qualityMode",
+                    "Quality Mode: ${NAMA_KUALITAS[i]}. Ketuk untuk memilih")
+                tandaiBerubah()
+                pesan("Quality Mode ${NAMA_KUALITAS[i]}")
             }
         }
     }
-    private fun tampilHalaman() {
-        when (halaman) {
-            "Beranda" -> tampilBeranda()
-            "Suno" -> tampilSuno()
-            "Preset" -> tampilPreset()
-            "Asisten" -> tampilAsisten()
-            "EQ" -> tampilEq()
-            "Multiband" -> tampilMultiband()
-            "HF" -> tampilHf()
-            "Drive" -> tampilDrive()
-            "ADDA" -> tampilAdda()
-            "Stereo" -> tampilStereo()
-            "Loudness" -> tampilLoudness()
-            "Referensi" -> tampilReferensi()
-            "Ekspor" -> tampilEkspor()
-            else -> tampilBeranda()
-        }
-    }
-    private fun keHalaman(nama: String) { halaman = nama; tampilHalaman() }
-    private fun pesan(teks: String) =
-        Toast.makeText(this, teks, Toast.LENGTH_LONG).show()
 
-    // ---------- Beranda ----------
-    private fun tampilBeranda() {
-        bersih()
-        judul("PLA Mastering Audio")
-        keterangan("Mastering langsung di HP. Tanpa login Google, tanpa " +
-            "batas harian, audio berkas tidak diunggah ke mana pun.")
-        val t = trek
-        keterangan(if (t == null) "Belum ada lagu dimuat."
-            else "Lagu: ${t.nama}, ${t.sampel.size / 2 / t.sampleRate} detik, " +
-                "${t.sampleRate} Hz")
-        tombol("Muat Lagu dari Berkas") { pilihBerkas(KODE_LAGU) }
-        tombol("Impor dan Unduh Suno") { keHalaman("Suno") }
-        tombol(if (sedangPutar) "Berhenti" else "Putar Hasil Mastering") {
-            if (sedangPutar) { berhenti(); tampilBeranda() } else putarHasil()
-        }
-        saklar("Dengar Asli (A/B, loudness disamakan)", putarAsli) { putarAsli = it }
-        saklar("Ulangi Cuplikan (Loop)", loopAktif) { loopAktif = it }
-        geser("Panjang cuplikan", 1f, 30f, cuplikanDetik.toFloat(), "detik") {
-            cuplikanDetik = it.toInt().coerceIn(1, 30)
-        }
-        tombol("Analisis Loudness dan Spektrum") { analisis() }
-        judul("Alat Mastering")
-        tombol("Asisten AI Lokal") { keHalaman("Asisten") }
-        tombol("Preset, Genre, dan Saran Otomatis") { keHalaman("Preset") }
-        tombol("EQ Parametrik") { keHalaman("EQ") }
-        tombol("Kompresor Multiband 5 Pita") { keHalaman("Multiband") }
-        tombol("Kompresor Frekuensi Tinggi") { keHalaman("HF") }
-        tombol("Vintage Drive") { keHalaman("Drive") }
-        tombol("Simulator AD/DA") { keHalaman("ADDA") }
-        tombol("Lebar Stereo dan M/S") { keHalaman("Stereo") }
-        tombol("Loudness, Limiter, dan Platform") { keHalaman("Loudness") }
-        tombol("Trek Referensi") { keHalaman("Referensi") }
-        tombol("Ekspor dan Bulk") { keHalaman("Ekspor") }
+    private fun bangunReferensi() {
+        val p = panel("Reference Track")
+        labelKe(p, referensi?.let { "Referensi: ${it.nama}, " +
+            "${fmtWaktu(it.sampel.size / 2f / it.sampleRate)}" }
+            ?: "Belum ada trek referensi.", "infoReferensi")
+        tombolKe(p, "Pilih berkas referensi") { pilihBerkasAudio(KODE_REFERENSI) }
+        labelKe(p, "Banding spektrum: muat trek dan referensi dulu.",
+            "bandingReferensi")
+        tombolKe(p, "Salin karakter referensi ke EQ") { salinKarakterReferensi() }
     }
 
-    private fun analisis() {
-        val t = trek ?: run { pesan("Muat lagu dulu"); return }
-        thread {
-            val hasil = MasterEngine.proses(t.sampel, t.sampleRate, params)
-            val loud = MasterEngine.ukurLoudness(hasil, t.sampleRate)
-            val spektrum = MasterEngine.analisisSpektrum(hasil, t.sampleRate)
-            val teks = "Hasil mastering: loudness terpadu " +
-                "${String.format("%.1f", loud.integratedLufs)} LUFS, " +
-                "puncak sejati ${String.format("%.1f", loud.truePeakDb)} dBTP, " +
-                "rentang loudness ${String.format("%.1f", loud.lraLu)} LU, " +
-                "momentary tertinggi ${String.format("%.1f", loud.momentaryMaxLufs)} LUFS. " +
-                "Spektrum: Sub-Bass 20 sampai 60 Hz ${String.format("%.0f", spektrum[0])} desibel, " +
-                "Bass 60 sampai 250 Hz ${String.format("%.0f", spektrum[1])} desibel, " +
-                "Menengah 250 sampai 4000 Hz ${String.format("%.0f", spektrum[2])} desibel, " +
-                "Tinggi 4000 sampai 20000 Hz ${String.format("%.0f", spektrum[3])} desibel."
-            runOnUiThread { keterangan(teks); pesan(teks) }
+    private fun salinKarakterReferensi() {
+        val t = trek; val r = referensi
+        if (t == null || r == null) {
+            pesan("Muat trek dan trek referensi dulu"); return
         }
-    }
-
-    // ---------- Suno: impor untuk mastering + downloader ----------
-    private fun tampilSuno() {
-        bersih(); judul("Impor dan Unduh Suno")
-        keterangan("Tempel tautan lagu Suno publik dari tombol Bagikan, " +
-            "bentuk suno.com/song/... atau suno.com/s/... Tanpa daftar, " +
-            "tanpa login, tanpa batas harian. Lagu harus diatur publik " +
-            "di Suno; lagu pribadi tidak bisa dan tidak akan ditembus.")
-        val kolom = kolomTeks("Tautan Suno publik", tautanSuno) { tautanSuno = it }
-        fun tautanKini(): String {
-            tautanSuno = kolom.text.toString().trim()
-            return tautanSuno
-        }
-        val info = infoSuno
-        if (info != null) {
-            keterangan("Lagu Suno: ${info.judul}" +
-                (if (info.artis.isNotBlank()) ", oleh ${info.artis}" else "") +
-                ". ID ${info.id}.")
-        }
-        tombol("Periksa Tautan Suno") {
-            val tautan = tautanKini()
-            if (tautan.isBlank()) { pesan("Tempel tautan Suno dulu"); return@tombol }
-            pesan("Memeriksa lagu Suno publik")
-            thread {
-                try {
-                    val hasil = Suno.ambilInfo(tautan)
-                    runOnUiThread {
-                        infoSuno = hasil
-                        pesan("Ditemukan: ${hasil.judul}" +
-                            if (hasil.artis.isNotBlank()) " oleh ${hasil.artis}" else "")
-                        tampilSuno()
-                    }
-                } catch (e: Exception) {
-                    runOnUiThread { pesan("Gagal: ${e.message}") }
-                }
-            }
-        }
-        tombol("Impor Suno untuk Mastering") {
-            val tautan = tautanKini()
-            if (tautan.isBlank()) { pesan("Tempel tautan Suno dulu"); return@tombol }
-            pesan("Mengunduh lagu Suno publik untuk dimastering")
-            thread {
-                try {
-                    val hasilInfo = Suno.ambilInfo(tautan)
-                    val (byte, format) = Suno.unduhAudio(hasilInfo)
-                    val berkas = File(cacheDir, "suno-${hasilInfo.id}.$format")
-                    berkas.writeBytes(byte)
-                    val t = PembacaAudio.bacaBerkas(berkas,
-                        hasilInfo.judul.ifBlank { "Lagu Suno" })
-                    runOnUiThread {
-                        infoSuno = hasilInfo
-                        trek = t
-                        pesan("Lagu Suno dimuat untuk mastering: ${t.nama}, " +
-                            "${t.sampel.size / 2 / t.sampleRate} detik")
-                        keHalaman("Beranda")
-                    }
-                } catch (e: Exception) {
-                    runOnUiThread { pesan("Impor Suno gagal: ${e.message}") }
-                }
-            }
-        }
-        judul("Suno Downloader, Gratis Tanpa Daftar")
-        keterangan("Unduhan disimpan ke tempat yang sampeyan pilih. " +
-            "MP3 320 kbps menyertakan judul, artis, dan sampul di " +
-            "dalam berkas. Sampul dan metadata juga bisa diunduh " +
-            "sebagai ZIP tersendiri.")
-        tombol("Unduh Suno sebagai M4A") { mulaiUnduhSuno("m4a", kolom) }
-        tombol("Unduh Suno sebagai WAV 24-bit") { mulaiUnduhSuno("wav", kolom) }
-        tombol("Unduh Suno sebagai MP3 320 kbps") { mulaiUnduhSuno("mp3", kolom) }
-        tombol("Unduh Sampul dan Metadata Suno sebagai ZIP") {
-            mulaiUnduhSuno("zip", kolom)
-        }
-        tombol("Kembali ke Beranda") { keHalaman("Beranda") }
-    }
-
-    private fun mulaiUnduhSuno(format: String, kolom: EditText) {
-        tautanSuno = kolom.text.toString().trim()
-        if (tautanSuno.isBlank()) { pesan("Tempel tautan Suno dulu"); return }
-        aksiSunoTertunda = format
-        pesan("Memeriksa lagu Suno publik")
+        pesan("Menghitung karakter referensi")
         thread {
             try {
-                val hasil = Suno.ambilInfo(tautanSuno)
-                runOnUiThread {
-                    infoSuno = hasil
-                    val namaDasar = namaAman(hasil.judul)
-                    val (namaBerkas, mime) = when (format) {
-                        "m4a" -> "$namaDasar.m4a" to "audio/mp4"
-                        "wav" -> "$namaDasar.wav" to "audio/wav"
-                        "mp3" -> "$namaDasar.mp3" to "audio/mpeg"
-                        else -> "$namaDasar-sampul-metadata.zip" to "application/zip"
-                    }
-                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                        type = mime
-                        putExtra(Intent.EXTRA_TITLE, namaBerkas)
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                    }
-                    startActivityForResult(intent, KODE_UNDUH_SUNO)
-                }
-            } catch (e: Exception) {
-                runOnUiThread { pesan("Gagal: ${e.message}") }
-            }
-        }
-    }
-
-    private fun namaAman(nama: String): String =
-        nama.replace(Regex("[\\\\/:*?\"<>|]"), " ").trim()
-            .ifBlank { "Lagu Suno" }.take(80)
-
-    private fun kerjakanUnduhanSuno(uri: Uri) {
-        val info = infoSuno ?: run { pesan("Periksa tautan Suno dulu"); return }
-        val format = aksiSunoTertunda
-        pesan("Mengunduh dari Suno")
-        thread {
-            try {
-                when (format) {
-                    "zip" -> {
-                        contentResolver.openOutputStream(uri)?.use { out ->
-                            ZipOutputStream(out).use { zip ->
-                                if (info.sampulUrl != null) {
-                                    try {
-                                        val (byte, fmt) = Suno.unduhBerkas(info.sampulUrl)
-                                        val ext = if (fmt == "png") "png" else "jpg"
-                                        zip.putNextEntry(ZipEntry(
-                                            "${namaAman(info.judul)}-sampul.$ext"))
-                                        zip.write(byte); zip.closeEntry()
-                                    } catch (_: Exception) {}
-                                }
-                                zip.putNextEntry(ZipEntry("metadata.txt"))
-                                zip.write(info.metadataTeks().toByteArray(Charsets.UTF_8))
-                                zip.closeEntry()
-                                zip.putNextEntry(ZipEntry("metadata.json"))
-                                zip.write(info.metadataJson().toByteArray(Charsets.UTF_8))
-                                zip.closeEntry()
-                            }
-                        }
-                    }
-                    else -> {
-                        val (byte, formatSumber) = Suno.unduhAudio(info)
-                        when {
-                            format == "m4a" && formatSumber == "m4a" -> {
-                                // Sumber publiknya memang M4A: simpan apa adanya.
-                                contentResolver.openOutputStream(uri)?.use { it.write(byte) }
-                            }
-                            else -> {
-                                val berkas = File(cacheDir, "suno-${info.id}.$formatSumber")
-                                berkas.writeBytes(byte)
-                                val t = PembacaAudio.bacaBerkas(berkas, info.judul)
-                                when (format) {
-                                    "wav" -> contentResolver.openOutputStream(uri)?.use { out ->
-                                        PenulisWav.tulis(out, t.sampel, t.sampleRate, 24)
-                                    }
-                                    "mp3" -> {
-                                        var sampul: ByteArray? = null
-                                        var mimeSampul = "image/jpeg"
-                                        if (info.sampulUrl != null) {
-                                            try {
-                                                val (b, fmt) = Suno.unduhBerkas(info.sampulUrl)
-                                                sampul = b
-                                                mimeSampul = if (fmt == "png") "image/png"
-                                                    else "image/jpeg"
-                                            } catch (_: Exception) {}
-                                        }
-                                        contentResolver.openOutputStream(uri)?.use { out ->
-                                            PenulisMp3.tulis(out, t.sampel, t.sampleRate,
-                                                320, info.judul, info.artis,
-                                                sampul, mimeSampul)
-                                        }
-                                    }
-                                    "m4a" -> {
-                                        val fd = contentResolver.openFileDescriptor(uri, "w")
-                                            ?: throw IllegalStateException(
-                                                "Tempat simpan tidak bisa dibuka")
-                                        fd.use { PenulisM4a.tulis(it, t.sampel, t.sampleRate) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                runOnUiThread {
-                    pesan("Unduhan Suno selesai: ${info.judul} format " +
-                        format.uppercase())
-                    tampilSuno()
-                }
-            } catch (e: Exception) {
-                runOnUiThread { pesan("Unduhan Suno gagal: ${e.message}") }
-            }
-        }
-    }
-
-    // ---------- Asisten AI lokal ----------
-    private fun tampilAsisten() {
-        bersih(); judul("Asisten AI Lokal")
-        keterangan("Asisten menganalisis spektrum, loudness, dinamika, " +
-            "dan stereo lagu langsung di HP, lalu memberi saran " +
-            "mastering konkret berangka yang bisa langsung diterapkan. " +
-            "Tanpa login, tanpa kredit, tanpa batas.")
-        pilihan("Genre", PresetMastering.GENRE.toList(), genreDipilih) { genreDipilih = it }
-        saklar("Mode saran seimbang (mati berarti aman)", modeSeimbang) { modeSeimbang = it }
-        tombol("Minta Saran Asisten dari Analisis Lagu") {
-            val t = trek ?: run { pesan("Muat lagu dulu"); return@tombol }
-            pesan("Asisten menganalisis lagu")
-            thread {
-                val saran = AsistenMastering.analisis(
-                    t.sampel, t.sampleRate, genreDipilih, modeSeimbang)
-                runOnUiThread {
-                    saranAsisten = saran
-                    pesan("Saran asisten siap, ${saran.penjelasan.size} poin. " +
-                        "Baca daftarnya lalu terapkan bila cocok.")
-                    tampilAsisten()
-                }
-            }
-        }
-        val saran = saranAsisten
-        if (saran != null) {
-            judul("Saran Asisten")
-            for ((i, poin) in saran.penjelasan.withIndex()) {
-                keterangan("Saran ${i + 1}: $poin")
-            }
-            tombol("Terapkan Semua Saran Asisten") {
-                params = saran.params.salin()
-                pesan("Semua saran asisten diterapkan. Dengarkan hasilnya " +
-                    "di Beranda, bandingkan A/B dengan asli.")
-            }
-        }
-        tombol("Kembali ke Beranda") { keHalaman("Beranda") }
-    }
-
-    // ---------- Preset / genre / saran ----------
-    private fun tampilPreset() {
-        bersih(); judul("Preset, Genre, dan Saran Otomatis")
-        pilihan("Genre", PresetMastering.GENRE.toList(), genreDipilih) { genreDipilih = it }
-        tombol("Pakai Preset Genre $genreDipilih") {
-            params = PresetMastering.presetGenre(genreDipilih)
-            pesan("Preset $genreDipilih dipakai")
-        }
-        saklar("Mode saran seimbang (mati berarti aman)", modeSeimbang) { modeSeimbang = it }
-        tombol("Saran Otomatis dari Analisis Lagu") {
-            val t = trek ?: run { pesan("Muat lagu dulu"); return@tombol }
-            thread {
-                val saran = MasterEngine.saranOtomatis(t.sampel, t.sampleRate,
-                    genreDipilih, modeSeimbang)
-                runOnUiThread {
-                    params = saran
-                    pesan("Saran otomatis diterapkan. EQ Rendah " +
-                        "${String.format("%.1f", saran.eqGainDb[0])} desibel, " +
-                        "Tinggi ${String.format("%.1f", saran.eqGainDb[4])} desibel, " +
-                        "limiter ${saran.limiterCeilingDb} dBTP")
-                }
-            }
-        }
-        judul("Preset Saya, Tanpa Batas Jumlah")
-        val kolomNama = kolomTeks("Nama preset baru", "") {}
-        tombol("Simpan Preset dengan Nama di Atas") {
-            val nama = kolomNama.text.toString().trim()
-            if (nama.isBlank()) { pesan("Isi nama preset dulu"); return@tombol }
-            try {
-                penyimpanPreset.simpan(nama, params)
-                pesan("Preset $nama tersimpan. Total preset: " +
-                    "${penyimpanPreset.daftar().size}")
-                tampilPreset()
-            } catch (e: Exception) {
-                pesan("Gagal menyimpan preset: ${e.message}")
-            }
-        }
-        val daftar = penyimpanPreset.daftar()
-        keterangan(if (daftar.isEmpty()) "Belum ada preset tersimpan."
-            else "Preset tersimpan: ${daftar.size} preset.")
-        for (nama in daftar) {
-            tombol("Muat Preset $nama") {
-                val dimuat = penyimpanPreset.muat(nama)
-                if (dimuat == null) pesan("Preset $nama tidak ditemukan")
-                else {
-                    params = dimuat
-                    pesan("Preset $nama dimuat")
-                }
-            }
-            tombol("Hapus Preset $nama") {
-                penyimpanPreset.hapus(nama)
-                pesan("Preset $nama dihapus")
-                tampilPreset()
-            }
-        }
-        tombol("Kembali ke Beranda") { keHalaman("Beranda") }
-    }
-
-    // ---------- EQ ----------
-    private fun tampilEq() {
-        bersih(); judul("EQ Parametrik 20 Hz sampai 20 kHz")
-        keterangan("Lima pita dari 20 Hz sampai 20 kHz: Rendah, " +
-            "Rendah-Menengah, Menengah, Tinggi-Menengah, Tinggi.")
-        saklar("EQ aktif", params.eqAktif) { params.eqAktif = it }
-        for (i in 0..4) {
-            geser("EQ ${PresetMastering.NAMA_EQ[i]} ${PresetMastering.FREK_EQ[i].toInt()} Hz",
-                -15f, 15f, params.eqGainDb[i], "desibel") { params.eqGainDb[i] = it }
-        }
-        tombol("Kembali ke Beranda") { keHalaman("Beranda") }
-    }
-
-    // ---------- Multiband ----------
-    private fun tampilMultiband() {
-        bersih(); judul("Kompresor Multiband 5 Pita")
-        saklar("Kompresor multiband aktif", params.mbAktif) { params.mbAktif = it }
-        for (i in 0..3) {
-            geser("Crossover ${PresetMastering.NAMA_PITA[i]} ke ${PresetMastering.NAMA_PITA[i + 1]}",
-                40f, 12000f, params.mbCrossover[i], "Hz") { params.mbCrossover[i] = it }
-        }
-        for (i in 0..4) {
-            judul("Pita ${PresetMastering.NAMA_PITA[i]}")
-            geser("Ambang ${PresetMastering.NAMA_PITA[i]}", -40f, 0f,
-                params.mbAmbangDb[i], "desibel") { params.mbAmbangDb[i] = it }
-            geser("Rasio ${PresetMastering.NAMA_PITA[i]}", 1f, 10f,
-                params.mbRasio[i], "banding 1") { params.mbRasio[i] = it }
-            geser("Gain ${PresetMastering.NAMA_PITA[i]}", -12f, 12f,
-                params.mbGainDb[i], "desibel") { params.mbGainDb[i] = it }
-        }
-        tombol("Kembali ke Beranda") { keHalaman("Beranda") }
-    }
-
-    // ---------- HF ----------
-    private fun tampilHf() {
-        bersih(); judul("Kompresor Frekuensi Tinggi")
-        saklar("Kompresor HF aktif", params.hfAktif) { params.hfAktif = it }
-        geser("Ambang HF", -40f, 0f, params.hfAmbangDb, "desibel") { params.hfAmbangDb = it }
-        geser("Rasio HF", 1f, 10f, params.hfRasio, "banding 1") { params.hfRasio = it }
-        geser("Fokus frekuensi HF", 2000f, 12000f, params.hfFrekuensi, "Hz") {
-            params.hfFrekuensi = it
-        }
-        geser("Lepas HF", 20f, 500f, params.hfLepasMs, "milidetik") { params.hfLepasMs = it }
-        tombol("Kembali ke Beranda") { keHalaman("Beranda") }
-    }
-
-    // ---------- Vintage Drive ----------
-    private fun tampilDrive() {
-        bersih(); judul("Vintage Drive — Saturasi Tabung")
-        saklar("Vintage Drive aktif", params.driveAktif) { params.driveAktif = it }
-        pilihan("Jenis tabung", listOf("12AX7", "EL84"),
-            if (params.driveTabung == 0) "12AX7" else "EL84") {
-            params.driveTabung = if (it == "12AX7") 0 else 1
-        }
-        geser("Drive saturasi", 0f, 100f, params.driveJumlah, "persen") {
-            params.driveJumlah = it
-        }
-        geser("Kepadatan harmonik", 0f, 100f, params.driveKepadatan * 100f, "persen") {
-            params.driveKepadatan = it / 100f
-        }
-        geser("Harmonik genap ke ganjil", 0f, 100f, params.driveHarmonik * 100f, "persen") {
-            params.driveHarmonik = it / 100f
-        }
-        keterangan("Kompensasi gain otomatis menjaga level tetap sama.")
-        tombol("Kembali ke Beranda") { keHalaman("Beranda") }
-    }
-
-    // ---------- AD/DA ----------
-    private fun tampilAdda() {
-        bersih(); judul("Simulator AD/DA — 9 Karakter Konverter")
-        saklar("Simulator AD/DA aktif", params.addaAktif) { params.addaAktif = it }
-        pilihan("Karakter konverter", PresetMastering.KARAKTER_ADDA.toList(),
-            PresetMastering.KARAKTER_ADDA[params.addaKarakter]) {
-            params.addaKarakter = PresetMastering.KARAKTER_ADDA.indexOf(it)
-        }
-        saklar("Tahap ADC aktif", params.addaAdc) { params.addaAdc = it }
-        saklar("Tahap DAC aktif", params.addaDac) { params.addaDac = it }
-        pilihan("Bit depth konverter", listOf("16", "24", "32"),
-            params.addaBitDepth.toString()) { params.addaBitDepth = it.toInt() }
-        saklar("Dither", params.addaDither) { params.addaDither = it }
-        saklar("Noise shaping", params.addaNoiseShaping) { params.addaNoiseShaping = it }
-        geser("Bitcrush", 0f, 100f, params.addaBitcrush, "persen") { params.addaBitcrush = it }
-        pilihan("Downsample", listOf("1", "2", "4", "8"),
-            params.addaDownsample.toString()) { params.addaDownsample = it.toInt() }
-        tombol("Kembali ke Beranda") { keHalaman("Beranda") }
-    }
-
-    // ---------- Stereo ----------
-    private fun tampilStereo() {
-        bersih(); judul("Lebar Stereo dan M/S")
-        geser("Lebar stereo", 0f, 200f, params.lebarPersen, "persen") {
-            params.lebarPersen = it
-        }
-        saklar("Pemrosesan M/S aktif", params.msAktif) { params.msAktif = it }
-        geser("Gain Side M/S", -12f, 12f, params.msGainSideDb, "desibel") {
-            params.msGainSideDb = it
-        }
-        tombol("Periksa Korelasi Fase") {
-            val t = trek ?: run { pesan("Muat lagu dulu"); return@tombol }
-            thread {
-                val hasil = MasterEngine.proses(t.sampel, t.sampleRate, params)
-                val korelasi = AsistenMastering.korelasiFase(hasil)
-                runOnUiThread {
-                    pesan("Korelasi fase ${String.format("%.2f", korelasi)}. " +
-                        "Mendekati 1 berarti mono aman, mendekati 0 berarti sangat lebar.")
-                }
-            }
-        }
-        tombol("Kembali ke Beranda") { keHalaman("Beranda") }
-    }
-
-    // ---------- Loudness ----------
-    private fun tampilLoudness() {
-        bersih(); judul("Loudness, Limiter, dan Platform")
-        keterangan("Ceiling limiter bawaan minus 1,0 dBTP.")
-        pilihan("Target platform", PresetMastering.PLATFORM.map { it.first },
-            params.platform) { nama ->
-            val p = PresetMastering.PLATFORM.first { it.first == nama }
-            params.platform = p.first; params.targetLufs = p.second
-            params.limiterCeilingDb = p.third
-        }
-        saklar("Normalisasi target LUFS aktif", params.targetLufsAktif) {
-            params.targetLufsAktif = it
-        }
-        geser("Target loudness", -23f, -6f, params.targetLufs, "LUFS") {
-            params.targetLufs = it
-        }
-        geser("Gain loudness", -12f, 12f, params.loudnessGainDb, "desibel") {
-            params.loudnessGainDb = it
-        }
-        saklar("Limiter aktif", params.limiterAktif) { params.limiterAktif = it }
-        geser("Ceiling limiter", -12f, 0f, params.limiterCeilingDb, "dBTP") {
-            params.limiterCeilingDb = it
-        }
-        tombol("Kembali ke Beranda") { keHalaman("Beranda") }
-    }
-
-    // ---------- Referensi ----------
-    private fun tampilReferensi() {
-        bersih(); judul("Trek Referensi")
-        keterangan(referensi?.let { "Referensi: ${it.nama}, " +
-            "${it.sampel.size / 2 / it.sampleRate} detik" }
-            ?: "Belum ada trek referensi dimuat.")
-        tombol("Muat Trek Referensi dari Berkas") { pilihBerkas(KODE_REFERENSI) }
-        geser("Panjang cuplikan A/B", 1f, 30f, cuplikanDetik.toFloat(), "detik") {
-            cuplikanDetik = it.toInt().coerceIn(1, 30)
-        }
-        saklar("Ulangi Cuplikan (Loop)", loopAktif) { loopAktif = it }
-        tombol("Putar Cuplikan Lagu Hasil Mastering") { putarHasil() }
-        tombol("Putar Cuplikan Trek Referensi") {
-            val r = referensi ?: run { pesan("Muat trek referensi dulu"); return@tombol }
-            putarSampel(r.sampel, r.sampleRate, "Memutar cuplikan referensi")
-        }
-        tombol("Berhenti Memutar") { berhenti(); pesan("Berhenti") }
-        tombol("Tumpuk Spektrum dan Bandingkan Loudness") {
-            val t = trek; val r = referensi
-            if (t == null || r == null) { pesan("Muat lagu dan referensi dulu"); return@tombol }
-            thread {
-                val lm = MasterEngine.ukurLoudness(t.sampel, t.sampleRate)
-                val lr = MasterEngine.ukurLoudness(r.sampel, r.sampleRate)
-                val sm = MasterEngine.analisisSpektrum(t.sampel, t.sampleRate)
-                val sref = MasterEngine.analisisSpektrum(r.sampel, r.sampleRate)
-                val teks = "Lagu Anda ${String.format("%.1f", lm.integratedLufs)} LUFS, " +
-                    "referensi ${String.format("%.1f", lr.integratedLufs)} LUFS. " +
-                    "Tumpukan spektrum, selisih referensi dikurangi lagu Anda: " +
-                    "Sub-Bass ${String.format("%.0f", sref[0] - sm[0])} desibel, " +
-                    "Bass ${String.format("%.0f", sref[1] - sm[1])} desibel, " +
-                    "Menengah ${String.format("%.0f", sref[2] - sm[2])} desibel, " +
-                    "Tinggi ${String.format("%.0f", sref[3] - sm[3])} desibel."
-                runOnUiThread { keterangan(teks); pesan(teks) }
-            }
-        }
-        tombol("Samakan Loudness ke Referensi") {
-            val r = referensi ?: run { pesan("Muat trek referensi dulu"); return@tombol }
-            thread {
-                val lr = MasterEngine.ukurLoudness(r.sampel, r.sampleRate)
-                runOnUiThread {
-                    params.targetLufs = lr.integratedLufs.coerceIn(-23f, -6f)
-                    params.targetLufsAktif = true
-                    pesan("Target loudness disamakan ke referensi: " +
-                        "${String.format("%.1f", params.targetLufs)} LUFS")
-                }
-            }
-        }
-        tombol("Salin Karakter Referensi ke EQ") {
-            val t = trek; val r = referensi
-            if (t == null || r == null) { pesan("Muat lagu dan referensi dulu"); return@tombol }
-            thread {
                 val gain = MasterEngine.cocokkanReferensi(t.sampel, r.sampel, t.sampleRate)
                 runOnUiThread {
-                    gain.copyInto(params.eqGainDb); params.eqAktif = true
-                    pesan("Karakter referensi disalin ke EQ")
-                }
-            }
-        }
-        judul("Referensi dari Tautan YouTube")
-        keterangan("Jujur apa adanya: YouTube tidak menyediakan unduhan " +
-            "audio publik untuk aplikasi pihak ketiga, dan audionya " +
-            "dilindungi. Aplikasi ini tidak menembus perlindungan itu " +
-            "dan tidak meminta login YouTube sampeyan. Jalan yang sah: " +
-            "unduh berkas lagu referensi milik sampeyan sendiri, lalu " +
-            "muat lewat tombol Muat Trek Referensi dari Berkas di atas. " +
-            "Semua alat referensi di halaman ini bekerja penuh untuk " +
-            "berkas itu: A/B cuplikan 1 sampai 30 detik, tumpuk " +
-            "spektrum, samakan loudness, salin kurva EQ.")
-        val kolomYt = kolomTeks("Tautan YouTube", tautanYouTube) { tautanYouTube = it }
-        tombol("Periksa Tautan YouTube") {
-            tautanYouTube = kolomYt.text.toString().trim()
-            val id = TautanYouTube.ambilId(tautanYouTube)
-            if (id == null) {
-                pesan("Tautan YouTube tidak dikenali. Contoh bentuk: " +
-                    "youtube.com/watch?v=... atau youtu.be/...")
-            } else {
-                pesan("Tautan YouTube dikenali, ID video $id. Audionya " +
-                    "tidak bisa diambil langsung secara sah dari aplikasi " +
-                    "ini; muat berkas referensinya lewat tombol berkas di atas.")
-            }
-        }
-        tombol("Kembali ke Beranda") { keHalaman("Beranda") }
-    }
-
-    // ---------- Ekspor ----------
-    private fun tampilEkspor() {
-        bersih(); judul("Ekspor dan Bulk")
-        pilihan("Format ekspor", listOf("WAV", "MP3", "FLAC"), formatEkspor) {
-            formatEkspor = it
-        }
-        when (formatEkspor) {
-            "WAV" -> {
-                pilihan("WAV bit depth", listOf("16", "24", "32"),
-                    bitEkspor.toString()) { bitEkspor = it.toInt() }
-                keterangan("WAV 16-bit, 24-bit, atau 32-bit float.")
-            }
-            "MP3" -> keterangan("MP3 320 kbps CBR, encoder LAME, " +
-                "judul lagu disertakan sebagai tag ID3.")
-            "FLAC" -> {
-                pilihan("FLAC bit depth", listOf("16", "24"),
-                    flacBit.toString()) { flacBit = it.toInt() }
-                keterangan("FLAC lossless 16-bit atau 24-bit.")
-            }
-        }
-        keterangan("Tanpa batas ekspor per hari, tanpa login.")
-        tombol("Ekspor Hasil Mastering") {
-            val t = trek ?: run { pesan("Muat lagu dulu"); return@tombol }
-            val ext = formatEkspor.lowercase()
-            val nama = namaAman(t.nama.substringBeforeLast('.')) + "_Mastered.$ext"
-            val mime = when (formatEkspor) {
-                "MP3" -> "audio/mpeg"
-                "FLAC" -> "audio/flac"
-                else -> "audio/wav"
-            }
-            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                type = mime
-                putExtra(Intent.EXTRA_TITLE, nama)
-                addCategory(Intent.CATEGORY_OPENABLE)
-            }
-            startActivityForResult(intent, KODE_EKSPOR)
-        }
-        judul("Bulk Mastering sampai 10 Trek")
-        keterangan("Antrean bulk: ${antreanBulk.size} trek. Bulk memakai " +
-            "format ekspor terpilih di atas.")
-        tombol("Tambah Trek ke Antrean Bulk") { pilihBerkas(KODE_BULK) }
-        tombol("Proses Bulk dan Simpan ZIP") { prosesBulk() }
-        tombol("Kembali ke Beranda") { keHalaman("Beranda") }
-    }
-
-    private fun tulisHasil(out: java.io.OutputStream, sampel: FloatArray,
-                           sr: Int, judulLagu: String) {
-        when (formatEkspor) {
-            "MP3" -> PenulisMp3.tulis(out, sampel, sr, 320, judulLagu, null)
-            "FLAC" -> PenulisFlac.tulis(out, sampel, sr, flacBit)
-            else -> PenulisWav.tulis(out, sampel, sr, bitEkspor)
-        }
-    }
-
-    private fun prosesBulk() {
-        if (antreanBulk.isEmpty()) { pesan("Antrean bulk kosong"); return }
-        pesan("Memproses ${antreanBulk.size} trek")
-        thread {
-            try {
-                val folder = getExternalFilesDir(null) ?: filesDir
-                val berkasZip = File(folder, "PLA-Mastering-Bulk.zip")
-                ZipOutputStream(FileOutputStream(berkasZip)).use { zip ->
-                    for (uri in antreanBulk.take(10)) {
-                        val nama = namaBerkas(uri)
-                        val t = PembacaAudio.baca(this, uri, nama)
-                        val hasil = MasterEngine.proses(t.sampel, t.sampleRate, params)
-                        val entri = namaAman(nama.substringBeforeLast('.')) +
-                            "_Mastered." + formatEkspor.lowercase()
-                        zip.putNextEntry(ZipEntry(entri))
-                        tulisHasil(zip, hasil, t.sampleRate,
-                            nama.substringBeforeLast('.'))
-                        zip.closeEntry()
+                    while (params.eqGainDb.size < gain.size) {
+                        params.eqFreqHz.add(
+                            FREK_EQ_BAWAAN.getOrElse(params.eqGainDb.size) { 1000f })
+                        params.eqGainDb.add(0f)
                     }
-                }
-                runOnUiThread {
-                    pesan("Bulk selesai format $formatEkspor: ${berkasZip.absolutePath}")
-                    antreanBulk.clear(); tampilEkspor()
+                    for (i in gain.indices) {
+                        params.eqGainDb[i] = gain[i].coerceIn(-12f, 12f)
+                    }
+                    params.eqAktif = true
+                    tandaiBerubah()
+                    bangunLayar()
+                    pesan("Karakter referensi disalin ke EQ dan EQ diaktifkan. " +
+                        gain.joinToString(", ") { fmtDb(it) })
                 }
             } catch (e: Exception) {
-                runOnUiThread { pesan("Bulk gagal: ${e.message}") }
+                runOnUiThread { pesan("Gagal menyalin karakter: ${e.message}") }
             }
         }
     }
 
-    // ---------- berkas & putar ----------
-    private fun pilihBerkas(kode: Int) {
+    private fun bangunAdda() {
+        val p = panel("AD/DA SIMULATOR")
+        saklarKe(p, "AD/DA SIMULATOR", params.addaAktif) {
+            params.addaAktif = it; tandaiBerubah()
+        }
+        pilihanKe(p, "Sample rate",
+            labelSampleRate(params.addaSampleRate), "addaSampleRate") {
+            dialogPilih("Sample rate AD/DA",
+                DAFTAR_SAMPLE_RATE.map { labelSampleRate(it) },
+                DAFTAR_SAMPLE_RATE.indexOf(params.addaSampleRate).coerceAtLeast(0)) { i ->
+                params.addaSampleRate = DAFTAR_SAMPLE_RATE[i]
+                aturTombol("addaSampleRate", "Sample rate: " +
+                    "${labelSampleRate(params.addaSampleRate)}. Ketuk untuk memilih")
+                tandaiBerubah()
+            }
+        }
+        pilihanKe(p, "Karakter AD/DA",
+            KARAKTER_ADDA_UI[params.addaKarakter.coerceIn(0, 2)], "addaKarakter") {
+            dialogPilih("Karakter AD/DA", KARAKTER_ADDA_UI.toList(),
+                params.addaKarakter.coerceIn(0, 2)) { i ->
+                params.addaKarakter = i
+                aturTombol("addaKarakter",
+                    "Karakter AD/DA: ${KARAKTER_ADDA_UI[i]}. Ketuk untuk memilih")
+                tandaiBerubah()
+            }
+        }
+        geserKe(p, "M/S SIDE GAIN", 0f, 2f, params.msSideGain,
+            { "${fmt(it, 2)}X" }, "msSideGain") {
+            params.msSideGain = it; tandaiBerubah()
+        }
+        saklarKe(p, "M/S PROCESSING", params.msAktif) {
+            params.msAktif = it; tandaiBerubah()
+        }
+        saklarKe(p, "ADC ACTIVE", params.addaAdc) {
+            params.addaAdc = it; tandaiBerubah()
+        }
+        saklarKe(p, "DAC ACTIVE", params.addaDac) {
+            params.addaDac = it; tandaiBerubah()
+        }
+    }
+
+    private fun labelSampleRate(sr: Int): String =
+        if (sr % 1000 == 0) "${sr / 1000} kHz"
+        else "${fmt(sr / 1000f)} kHz"
+
+    private fun bangunLoudnessGain() {
+        val p = panel("LOUDNESS GAIN")
+        saklarKe(p, "LOUDNESS GAIN", params.loudnessGainAktif) {
+            params.loudnessGainAktif = it; tandaiBerubah()
+        }
+        val g = geserKe(p, "Loudness Gain", 0f, 18f, params.loudnessGainDb,
+            { fmtDb(it) }, "loudnessGain") { v ->
+            params.loudnessGainDb = v
+            if (v > 0f && !params.limiterAktif) {
+                params.limiterAktif = true
+                aturSaklar("limiterAktif", true)
+                pesan("Limiter otomatis aktif di atas 0 dB")
+            }
+            tandaiBerubah()
+        }
+        tombolKe(p, "Reset Loudness Gain ke 0 dB") {
+            g.aturNilai(0f, true); pesan("Loudness Gain 0,0 dB")
+        }
+        labelKe(p, "Di atas 0 dB, limiter otomatis aktif.")
+    }
+
+    private fun durasiDetik(): Float {
+        val t = trek ?: return 0f
+        return t.sampel.size / 2f / t.sampleRate
+    }
+
+    private fun bangunWaveformSpektrumFase() {
+        val p = panel("WAVEFORM")
+        labelKe(p, "Waveform: belum ada trek.", "waveform")
+        labelKe(p, "Zoom waveform: ${fmt(zoomWaveform)}x", "zoomWaveform")
+        tombolKe(p, "Zoom In waveform") {
+            zoomWaveform = (zoomWaveform * 2f).coerceAtMost(32f)
+            segarkanWaveform()
+        }
+        tombolKe(p, "Zoom Out waveform") {
+            zoomWaveform = (zoomWaveform / 2f).coerceAtLeast(1f)
+            segarkanWaveform()
+        }
+        tombolKe(p, "Zoom Reset waveform 1.0x") {
+            zoomWaveform = 1.0f; segarkanWaveform()
+        }
+        labelKe(p, "Posisi: 0:00 dari ${fmtWaktu(durasiDetik())}", "posisi")
+        val durasi = durasiDetik()
+        val seek = SeekBar(this).apply {
+            max = (durasi * 10).toInt().coerceAtLeast(1)
+            progress = (posisiDetik() * 10).toInt().coerceIn(0, max)
+            progressTintList = ColorStateList.valueOf(warnaAksen())
+            thumbTintList = ColorStateList.valueOf(warnaAksen())
+            contentDescription = "Posisi putar, ${fmtWaktu(posisiDetik())} " +
+                "dari ${fmtWaktu(durasi)}"
+            setPadding(24, 12, 24, 12)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, pr: Int,
+                                               dariPengguna: Boolean) {
+                    if (!dariPengguna) return
+                    lompatKeDetik(pr / 10f)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    seekPosisiDigeser = true
+                }
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    seekPosisiDigeser = false
+                }
+            })
+        }
+        seekPosisi = seek
+        p.addView(seek)
+        val maksWilayah = durasi.coerceAtLeast(1f)
+        geserKe(p, "Awal wilayah loop", 0f, maksWilayah,
+            wilayahAwalDetik.coerceIn(0f, maksWilayah),
+            { fmtWaktu(it) }, "wilayahAwal") { v ->
+            wilayahAwalDetik = v
+            if (wilayahAkhirDetik <= v) {
+                wilayahAkhirDetik = (v + 1f).coerceAtMost(maksWilayah)
+                geserDinamis["wilayahAkhir"]?.aturNilai(wilayahAkhirDetik, false)
+            }
+            segarkanWaveform()
+        }
+        geserKe(p, "Akhir wilayah loop", 0f, maksWilayah,
+            wilayahAkhirDetik.coerceIn(0f, maksWilayah),
+            { fmtWaktu(it) }, "wilayahAkhir") { v ->
+            wilayahAkhirDetik = v
+            if (wilayahAwalDetik >= v) {
+                wilayahAwalDetik = (v - 1f).coerceAtLeast(0f)
+                geserDinamis["wilayahAwal"]?.aturNilai(wilayahAwalDetik, false)
+            }
+            segarkanWaveform()
+        }
+        labelKe(p, "Wilayah loop: ${fmtWaktu(wilayahAwalDetik)} sampai " +
+            fmtWaktu(wilayahAkhirDetik), "wilayahLoop")
+
+        val s = panel("SPECTRUM ANALYZER")
+        labelKe(s, "Spektrum: belum ada trek.", "spektrum")
+
+        val f = panel("PHASE ANALYZER")
+        labelKe(f, "Korelasi fase: belum ada trek.", "fase")
+        pilihanKe(f, "Mode phase analyzer", modeFase, "modeFase") {
+            dialogPilih("Mode phase analyzer", listOf("L/R", "M/S"),
+                if (modeFase == "M/S") 1 else 0) { i ->
+                modeFase = if (i == 1) "M/S" else "L/R"
+                aturTombol("modeFase",
+                    "Mode phase analyzer: $modeFase. Ketuk untuk memilih")
+                segarkanFase()
+            }
+        }
+    }
+
+    private fun segarkanWaveform() {
+        aturLabel("zoomWaveform", "Zoom waveform: ${fmt(zoomWaveform)}x")
+        aturLabel("wilayahLoop", "Wilayah loop: ${fmtWaktu(wilayahAwalDetik)} " +
+            "sampai ${fmtWaktu(wilayahAkhirDetik)}")
+        val t = trek ?: run {
+            aturLabel("waveform", "Waveform: belum ada trek."); return
+        }
+        val sumber = hasilMaster ?: t.sampel
+        val totalFrame = sumber.size / 2
+        val jendela = (totalFrame / zoomWaveform).toInt().coerceAtLeast(1)
+        val tengah = posisiFrame.toInt().coerceIn(0, totalFrame)
+        var awal = (tengah - jendela / 2).coerceAtLeast(0)
+        if (awal + jendela > totalFrame) awal = (totalFrame - jendela).coerceAtLeast(0)
+        var puncak = 0f; var jumlahKuadrat = 0.0; var hitung = 0
+        var i = awal
+        val langkah = maxOf(1, jendela / 20000)
+        while (i < minOf(totalFrame, awal + jendela)) {
+            val l = sumber[i * 2]; val r = sumber[i * 2 + 1]
+            puncak = maxOf(puncak, abs(l), abs(r))
+            jumlahKuadrat += (l * l + r * r).toDouble(); hitung += 2
+            i += langkah
+        }
+        val rms = if (hitung > 0) sqrt(jumlahKuadrat / hitung).toFloat() else 0f
+        aturLabel("waveform", "Waveform ${t.nama}: durasi ${fmtWaktu(durasiDetik())}, " +
+            "zoom ${fmt(zoomWaveform)}x, jendela ${fmtWaktu(awal.toFloat() / t.sampleRate)} " +
+            "sampai ${fmtWaktu((awal + jendela).toFloat() / t.sampleRate)}, " +
+            "puncak jendela ${fmtDb(dbDariLinear(puncak))}, " +
+            "RMS jendela ${fmtDb(dbDariLinear(rms))}.")
+    }
+
+    private fun teksSpektrum(spek: FloatArray?): String {
+        if (spek == null || spek.size < 4) return "belum terukur"
+        return "Sub-Bass 20–60 Hz ${fmt(spek[0], 0)} dB, " +
+            "Bass 60–250 Hz ${fmt(spek[1], 0)} dB, " +
+            "Menengah 250–4000 Hz ${fmt(spek[2], 0)} dB, " +
+            "Tinggi 4000–20000 Hz ${fmt(spek[3], 0)} dB"
+    }
+
+    private fun segarkanFase() {
+        val t = trek ?: run {
+            aturLabel("fase", "Korelasi fase: belum ada trek."); return
+        }
+        val sumber = hasilMaster ?: t.sampel
+        val korelasi = if (hasilMaster != null) korelasiHasil
+            else AsistenMastering.korelasiFase(sumber)
+        var eL = 0.0; var eR = 0.0; var eM = 0.0; var eS = 0.0; var n = 0
+        var i = 0
+        val langkah = maxOf(2, sumber.size / 40000) / 2 * 2
+        while (i + 1 < sumber.size) {
+            val l = sumber[i].toDouble(); val r = sumber[i + 1].toDouble()
+            eL += l * l; eR += r * r
+            val m = (l + r) / 2; val s = (l - r) / 2
+            eM += m * m; eS += s * s; n++
+            i += maxOf(2, langkah)
+        }
+        fun dbE(e: Double) = fmtDb(dbDariLinear(
+            if (n > 0) sqrt(e / n).toFloat() else 0f))
+        val rincian = if (modeFase == "M/S")
+            "Mode M/S: Mid ${dbE(eM)}, Side ${dbE(eS)}."
+        else "Mode L/R: Kiri ${dbE(eL)}, Kanan ${dbE(eR)}."
+        aturLabel("fase", "Korelasi fase ${fmt(korelasi, 2)} dari -1 sampai +1. " +
+            rincian + when {
+                korelasi > 0.5f -> " Aman mono."
+                korelasi > 0f -> " Lebar, periksa mono."
+                else -> " Rawan hilang saat mono."
+            })
+    }
+
+    private fun bangunLoudnessMeter() {
+        val p = panel("LOUDNESS METER")
+        labelKe(p, "Momentary: belum terukur.", "loudMomentary")
+        labelKe(p, "Short-term: belum terukur.", "loudShortTerm")
+        labelKe(p, "Integrated: belum terukur.", "loudIntegrated")
+        labelKe(p, "LRA: belum terukur.", "loudLra")
+        labelKe(p, "True Peak: belum terukur.", "loudTruePeak")
+        pilihanKe(p, "Platform", params.platform, "platform") {
+            dialogPilih("Platform", PLATFORM_UI.map { it.first },
+                PLATFORM_UI.indexOfFirst { it.first == params.platform }
+                    .coerceAtLeast(0)) { i ->
+                params.platform = PLATFORM_UI[i].first
+                params.targetLufs = PLATFORM_UI[i].second
+                geserDinamis["targetLufs"]?.aturNilai(params.targetLufs, false)
+                aturTombol("platform", "Platform: ${params.platform}, " +
+                    "target ${fmt(params.targetLufs)} LUFS. Ketuk untuk memilih")
+                tandaiBerubah()
+                pesan("Platform ${params.platform}, target LUFS " +
+                    fmt(params.targetLufs))
+            }
+        }
+        tombolKe(p, "Loudness Checker / Penalty Check") { cekPenalty() }
+        labelKe(p, "Penalty Check: belum dijalankan.", "penalty")
+    }
+
+    private fun cekPenalty() {
+        val t = trek ?: run { pesan("Upload trek dulu"); return }
+        pesan("Mengukur loudness hasil mastering")
+        prosesHasilLalu {
+            val loud = loudHasil ?: return@prosesHasilLalu
+            val targetPlatform = PLATFORM_UI
+                .firstOrNull { it.first == params.platform }?.second
+                ?: params.targetLufs
+            val selisih = loud.integratedLufs - targetPlatform
+            val teks = buildString {
+                append("Penalty Check ${params.platform}: Integrated ")
+                append("${fmt(loud.integratedLufs)} LUFS, target ")
+                append("${fmt(targetPlatform)} LUFS. ")
+                if (selisih > 0.1f) append("Di atas target ${fmt(selisih)} LU, " +
+                    "platform akan menurunkan sekitar ${fmt(selisih)} dB (penalty). ")
+                else if (selisih < -0.1f) append("Di bawah target " +
+                    "${fmt(abs(selisih))} LU, tidak ada penalty, " +
+                    "tetapi lebih pelan dari trek lain. ")
+                else append("Pas di target, tidak ada penalty. ")
+                append("True Peak ${fmt(loud.truePeakDb)} dBTP")
+                append(if (loud.truePeakDb > -1f)
+                    ", di atas -1 dBTP, rawan pecah saat dikode ulang."
+                    else ", aman di bawah -1 dBTP.")
+            }
+            aturLabel("penalty", teks)
+            dialogInfo("Loudness Checker / Penalty Check", teks)
+        }
+    }
+
+    private fun bangunEqMultiband() {
+        val p = panel("PARAMETRIC EQ")
+        saklarKe(p, "PARAMETRIC EQ", params.eqAktif, "eqAktif") {
+            params.eqAktif = it; tandaiBerubah()
+        }
+        tombolKe(p, "RESET EQ") {
+            params.eqFreqHz.clear(); params.eqGainDb.clear()
+            params.eqFreqHz.addAll(FREK_EQ_BAWAAN.toList())
+            params.eqGainDb.addAll(listOf(0f, 0f, 0f, 0f, 0f))
+            tandaiBerubah(); bangunLayar(); pesan("EQ direset")
+        }
+        for (i in params.eqGainDb.indices) {
+            labelKe(p, "Titik EQ ${i + 1}")
+            tombolKe(p, "Titik ${i + 1} frekuensi: ${fmtHz(params.eqFreqHz[i])}. " +
+                "Ketuk untuk mengisi frekuensi Hz", "eqFreqIsi$i") {
+                dialogIsiFrekuensiEq(i)
+            }
+            geserKe(p, "Frekuensi titik EQ ${i + 1}", 20f, 20000f,
+                params.eqFreqHz[i], { fmtHz(it) }, "eqFreq$i", logSkala = true) { v ->
+                params.eqFreqHz[i] = v
+                aturTombol("eqFreqIsi$i", "Titik ${i + 1} frekuensi: ${fmtHz(v)}. " +
+                    "Ketuk untuk mengisi frekuensi Hz")
+                tandaiBerubah()
+            }
+            geserKe(p, "Gain titik EQ ${i + 1} ${fmtHz(params.eqFreqHz[i])}",
+                -12f, 12f, params.eqGainDb[i], { fmtDb(it) }, "eqGain$i") { v ->
+                params.eqGainDb[i] = v; tandaiBerubah()
+            }
+            tombolKe(p, "Hapus titik EQ ${i + 1}") {
+                if (params.eqGainDb.size <= 1) {
+                    pesan("EQ minimal satu titik")
+                } else {
+                    params.eqFreqHz.removeAt(i); params.eqGainDb.removeAt(i)
+                    tandaiBerubah(); bangunLayar()
+                    pesan("Titik EQ ${i + 1} dihapus")
+                }
+            }
+        }
+        tombolKe(p, "Tambah titik EQ") {
+            if (params.eqGainDb.size >= 10) pesan("EQ maksimal 10 titik")
+            else {
+                params.eqFreqHz.add(1000f); params.eqGainDb.add(0f)
+                tandaiBerubah(); bangunLayar()
+                pesan("Titik EQ ${params.eqGainDb.size} ditambah, 1000 Hz, 0 dB")
+            }
+        }
+
+        // MULTIBAND COMPRESSOR di dalam panel EQ
+        labelKe(p, "MULTIBAND COMPRESSOR", ukuran = 18f)
+        saklarKe(p, "MULTIBAND COMPRESSOR", params.mbAktif, "mbAktif") {
+            params.mbAktif = it; tandaiBerubah()
+        }
+        for (i in 0..3) {
+            geserKe(p, "Crossover ${NAMA_PITA_UI[i]} ke ${NAMA_PITA_UI[i + 1]}",
+                40f, 16000f, nilaiMb(params.mbCrossover, i, CROSSOVER_BAWAAN[i]),
+                { fmtHz(it) }, "mbX$i", logSkala = true) { v ->
+                aturMb(params.mbCrossover, i, v)
+                segarkanLabelPita(); tandaiBerubah()
+            }
+        }
+        labelKe(p, "Spektrum multiband: belum terukur.", "spektrumMb")
+        for (i in 0..4) {
+            labelKe(p, labelPita(i), "pita$i", 17f)
+            geserKe(p, "THRESH band ${NAMA_PITA_UI[i]}", -40f, 0f,
+                nilaiMb(params.mbAmbangDb, i, -18f), { fmtDb(it) }, "mbA$i") { v ->
+                aturMb(params.mbAmbangDb, i, v); tandaiBerubah()
+            }
+            geserKe(p, "RATIO band ${NAMA_PITA_UI[i]}", 1f, 10f,
+                nilaiMb(params.mbRasio, i, 2f), { "${fmt(it)}:1" }, "mbR$i") { v ->
+                aturMb(params.mbRasio, i, v); tandaiBerubah()
+            }
+            geserKe(p, "GAIN band ${NAMA_PITA_UI[i]}", -12f, 12f,
+                nilaiMb(params.mbGainDb, i, 0f), { fmtDb(it) }, "mbG$i") { v ->
+                aturMb(params.mbGainDb, i, v); tandaiBerubah()
+            }
+            saklarKe(p, "BYPASS band ${NAMA_PITA_UI[i]}",
+                params.mbBypass.getOrElse(i) { false }, "mbBypass$i") { v ->
+                if (i in params.mbBypass.indices) params.mbBypass[i] = v
+                tandaiBerubah()
+            }
+        }
+        saklarKe(p, "Link band multiband", params.mbLink) {
+            params.mbLink = it; tandaiBerubah()
+        }
+        tombolKe(p, "RESET MULTIBAND COMPRESSOR") {
+            for (i in 0..3) aturMb(params.mbCrossover, i, CROSSOVER_BAWAAN[i])
+            for (i in 0..4) {
+                aturMb(params.mbAmbangDb, i, -18f)
+                aturMb(params.mbRasio, i, 2f)
+                aturMb(params.mbGainDb, i, 0f)
+                if (i in params.mbBypass.indices) params.mbBypass[i] = false
+            }
+            params.mbLink = true
+            tandaiBerubah(); bangunLayar()
+            pesan("Multiband compressor direset")
+        }
+    }
+
+    private fun dialogIsiFrekuensiEq(i: Int) {
+        val kolom = kolomDialog("Frekuensi titik EQ ${i + 1} dalam Hz",
+            params.eqFreqHz[i].toInt().toString(), angka = true)
+        AlertDialog.Builder(this)
+            .setTitle("Frekuensi titik EQ ${i + 1} (Hz)")
+            .setView(kolom)
+            .setPositiveButton("Terapkan") { _, _ ->
+                val v = kolom.text.toString().trim().replace(',', '.')
+                    .toFloatOrNull()
+                if (v == null || v < 20f || v > 20000f) {
+                    pesan("Frekuensi harus 20 sampai 20000 Hz")
+                } else {
+                    params.eqFreqHz[i] = v
+                    geserDinamis["eqFreq$i"]?.aturNilai(v, false)
+                    aturTombol("eqFreqIsi$i", "Titik ${i + 1} frekuensi: " +
+                        "${fmtHz(v)}. Ketuk untuk mengisi frekuensi Hz")
+                    tandaiBerubah()
+                    pesan("Frekuensi titik EQ ${i + 1}: ${fmtHz(v)}")
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun labelPita(i: Int): String {
+        val bawah = if (i == 0) 20f
+            else nilaiMb(params.mbCrossover, i - 1, CROSSOVER_BAWAAN[i - 1])
+        val atas = if (i == 4) 20000f
+            else nilaiMb(params.mbCrossover, i, CROSSOVER_BAWAAN[i])
+        return "Band ${NAMA_PITA_UI[i]} ${fmtHz(bawah)}–${fmtHz(atas)}"
+    }
+
+    private fun segarkanLabelPita() {
+        for (i in 0..4) aturLabel("pita$i", labelPita(i))
+    }
+
+    // Array multiband DSP bisa FloatArray atau MutableList<Float>:
+    // keduanya mendukung baca/tulis indeks; pembantu ini menjaga
+    // panggilan tetap satu bentuk.
+    private fun nilaiMb(daftar: Any, i: Int, bawaan: Float): Float = when (daftar) {
+        is FloatArray -> daftar.getOrElse(i) { bawaan }
+        is List<*> -> (daftar.getOrNull(i) as? Number)?.toFloat() ?: bawaan
+        else -> bawaan
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun aturMb(daftar: Any, i: Int, v: Float) {
+        when (daftar) {
+            is FloatArray -> if (i in daftar.indices) daftar[i] = v
+            is MutableList<*> -> {
+                val l = daftar as MutableList<Float>
+                while (l.size <= i) l.add(0f)
+                l[i] = v
+            }
+            is Array<*> -> {
+                @Suppress("UNCHECKED_CAST")
+                val a = daftar as Array<Float>
+                if (i in a.indices) a[i] = v
+            }
+        }
+    }
+
+    private fun bangunDrive() {
+        val p = panel("VINTAGE DRIVE")
+        saklarKe(p, "VINTAGE DRIVE", params.driveAktif, "driveAktif") {
+            params.driveAktif = it; tandaiBerubah()
+        }
+        saklarKe(p, "BYPASS Vintage Drive", params.driveBypass, "driveBypass") {
+            params.driveBypass = it; tandaiBerubah()
+        }
+        labelKe(p, "Meter VU L/R: belum ada trek.", "vuDrive")
+        pilihanKe(p, "Tabung", if (params.driveTabung == 1) "EL84" else "12AX7",
+            "driveTabung") {
+            dialogPilih("Tabung Vintage Drive", listOf("12AX7", "EL84"),
+                params.driveTabung.coerceIn(0, 1)) { i ->
+                params.driveTabung = i
+                aturTombol("driveTabung",
+                    "Tabung: ${if (i == 1) "EL84" else "12AX7"}. Ketuk untuk memilih")
+                tandaiBerubah()
+            }
+        }
+        geserKe(p, "DRIVE / SATURATION", 0f, 10f, params.driveJumlah,
+            { fmt(it) }, "driveJumlah") {
+            params.driveJumlah = it; tandaiBerubah()
+        }
+        geserKe(p, "DENSITY / HARMONICS", 0f, 8f, params.driveDensity,
+            { fmt(it) }, "driveDensity") {
+            params.driveDensity = it; tandaiBerubah()
+        }
+    }
+
+    private fun bangunAsisten() {
+        val p = panel("AI Mastering Assistant")
+        tombolKe(p, "Analyze Track") { analisisAsisten() }
+        labelKe(p, "Hasil analisis: belum dijalankan.", "hasilAsisten")
+        tombolKe(p, "Terapkan Saran") {
+            val saran = saranAsisten
+            if (saran == null) pesan("Ketuk Analyze Track dulu")
+            else {
+                val tema = params.temaGelap; val sekrup = params.screwsAktif
+                params = saran.params.salin()
+                params.temaGelap = tema; params.screwsAktif = sekrup
+                namaPresetAktif = "Saran AI Mastering Assistant"
+                tandaiBerubah(); bangunLayar()
+                pesan("Saran AI Mastering Assistant diterapkan")
+            }
+        }
+    }
+
+    private fun analisisAsisten() {
+        val t = trek ?: run { pesan("Upload trek dulu"); return }
+        pesan("AI Mastering Assistant menganalisis trek")
+        thread {
+            try {
+                val spek = MasterEngine.analisisSpektrum(t.sampel, t.sampleRate)
+                val loud = MasterEngine.ukurLoudness(t.sampel, t.sampleRate)
+                val genre = deteksiGenre(spek, loud)
+                val saran = AsistenMastering.analisis(
+                    t.sampel, t.sampleRate, genre, true)
+                runOnUiThread {
+                    genreTerdeteksi = genre
+                    saranAsisten = saran
+                    val tonal = when {
+                        spek[3] > spek[2] - 2f -> "terang"
+                        spek[3] < spek[2] - 14f -> "gelap"
+                        spek[0] > spek[1] + 3f -> "berat di sub-bass"
+                        else -> "seimbang"
+                    }
+                    aturLabel("hasilAsisten",
+                        "Genre terdeteksi: $genre. Loudness " +
+                        "${fmt(loud.integratedLufs)} LUFS, True Peak " +
+                        "${fmt(loud.truePeakDb)} dBTP. Tonal balance: $tonal. " +
+                        "Spektrum: ${teksSpektrum(spek)}. " +
+                        saran.penjelasan.joinToString(" "))
+                    pesan("Analisis selesai. Genre $genre, tonal balance $tonal. " +
+                        "Ketuk Terapkan Saran untuk memakai sarannya.")
+                }
+            } catch (e: Exception) {
+                runOnUiThread { pesan("Analisis gagal: ${e.message}") }
+            }
+        }
+    }
+
+    private fun deteksiGenre(spek: FloatArray, loud: HasilLoudness): String {
+        if (spek.size < 4) return "Umum"
+        return when {
+            spek[0] > spek[1] + 4f && loud.integratedLufs > -11f -> "Elektronik"
+            spek[0] > spek[1] + 2f -> "Hip-Hop"
+            spek[3] > spek[2] - 3f && loud.lraLu < 6f -> "Rock"
+            loud.lraLu > 10f -> "Jazz"
+            spek[2] > spek[1] + 2f && spek[2] > spek[3] + 6f -> "Podcast"
+            spek[3] < spek[2] - 10f -> "Akustik"
+            else -> "Umum"
+        }
+    }
+
+    private fun bangunKompresor() {
+        val p = panel("COMPRESSOR")
+        saklarKe(p, "COMPRESSOR", params.compAktif, "compAktif") {
+            params.compAktif = it; tandaiBerubah()
+        }
+        geserKe(p, "THRESHOLD Compressor", -60f, 0f, params.compThreshDb,
+            { fmtDb(it) }, "compThresh") {
+            params.compThreshDb = it; tandaiBerubah()
+        }
+        geserKe(p, "RATIO Compressor", 1f, 20f, params.compRatio,
+            { "${fmt(it)}:1" }, "compRatio") {
+            params.compRatio = it; tandaiBerubah()
+        }
+        geserKe(p, "ATTACK Compressor", 0.1f, 100f, params.compAttackMs,
+            { "${fmt(it)} ms" }, "compAttack", logSkala = true) {
+            params.compAttackMs = it; tandaiBerubah()
+        }
+        geserKe(p, "RELEASE Compressor", 10f, 1000f, params.compReleaseMs,
+            { "${it.toInt()} ms" }, "compRelease", logSkala = true) {
+            params.compReleaseMs = it; tandaiBerubah()
+        }
+        labelKe(p, "Meter GR Compressor: proses trek dulu.", "grKompresor")
+        geserKe(p, "OUTPUT Compressor", -12f, 12f, params.compOutputDb,
+            { fmtDb(it) }, "compOutput") {
+            params.compOutputDb = it; tandaiBerubah()
+        }
+    }
+
+    private fun bangunHf() {
+        val p = panel("HF COMPRESSOR (DE-HARSH)")
+        saklarKe(p, "HF COMPRESSOR (DE-HARSH)", params.hfAktif, "hfAktif") {
+            params.hfAktif = it; tandaiBerubah()
+        }
+        geserKe(p, "THRESH HF Compressor", -40f, 0f, params.hfAmbangDb,
+            { fmtDb(it) }, "hfAmbang") {
+            params.hfAmbangDb = it; tandaiBerubah()
+        }
+        geserKe(p, "RATIO HF Compressor", 1f, 10f, params.hfRasio,
+            { "${fmt(it)}:1" }, "hfRasio") {
+            params.hfRasio = it; tandaiBerubah()
+        }
+        geserKe(p, "FREQ HF Compressor", 2000f, 16000f, params.hfFrekuensi,
+            { fmtHz(it) }, "hfFrekuensi", logSkala = true) {
+            params.hfFrekuensi = it; tandaiBerubah()
+        }
+        geserKe(p, "RELEASE HF Compressor", 10f, 500f, params.hfLepasMs,
+            { "${it.toInt()} ms" }, "hfLepas", logSkala = true) {
+            params.hfLepasMs = it; tandaiBerubah()
+        }
+    }
+
+    private fun bangunLimiter() {
+        val p = panel("LIMITER")
+        saklarKe(p, "LIMITER", params.limiterAktif, "limiterAktif") {
+            params.limiterAktif = it; tandaiBerubah()
+        }
+        val ambang = geserKe(p, "THRESHOLD Limiter", -12f, 0f,
+            params.limiterThresholdDb, { fmtDb(it) }, "limiterThreshold") {
+            params.limiterThresholdDb = it; tandaiBerubah()
+        }
+        tombolKe(p, "Reset THRESHOLD Limiter ke -1 dB") {
+            ambang.aturNilai(-1f, true); pesan("THRESHOLD Limiter -1,0 dB")
+        }
+        geserKe(p, "CEILING Limiter", -12f, 0f, params.limiterCeilingDb,
+            { fmtDb(it) }, "limiterCeiling") {
+            params.limiterCeilingDb = it; tandaiBerubah()
+        }
+        geserKe(p, "RELEASE Limiter", 10f, 500f, params.limiterReleaseMs,
+            { "${it.toInt()} ms" }, "limiterRelease", logSkala = true) {
+            params.limiterReleaseMs = it; tandaiBerubah()
+        }
+        labelKe(p, "Reduction Limiter: proses trek dulu.", "reduksiLimiter")
+    }
+
+    private fun bangunStereo() {
+        val p = panel("STEREO IMAGER")
+        saklarKe(p, "STEREO IMAGER", params.stereoAktif, "stereoAktif") {
+            params.stereoAktif = it; tandaiBerubah()
+        }
+        val lebar = geserKe(p, "WIDTH Stereo Imager", 0f, 300f,
+            params.lebarPersen, { "${it.toInt()}%" }, "lebarPersen") {
+            params.lebarPersen = it; tandaiBerubah()
+        }
+        tombolKe(p, "Reset WIDTH ke 100%") {
+            lebar.aturNilai(100f, true); pesan("WIDTH 100%")
+        }
+    }
+
+    // ---------- preset ----------
+    private data class MetaPreset(val nama: String, val folder: String,
+                                  val genre: String, val publik: Boolean)
+
+    private fun berkasMeta(): File = File(filesDir, "preset-meta.txt")
+
+    private fun bacaMeta(): MutableMap<String, MetaPreset> {
+        val hasil = HashMap<String, MetaPreset>()
+        val f = berkasMeta()
+        if (f.exists()) {
+            for (baris in f.readLines()) {
+                val bagian = baris.split("\t")
+                if (bagian.size >= 4) {
+                    hasil[bagian[0]] = MetaPreset(bagian[0], bagian[1],
+                        bagian[2], bagian[3] == "1")
+                }
+            }
+        }
+        return hasil
+    }
+
+    private fun simpanMeta(meta: MetaPreset) {
+        val semua = bacaMeta()
+        semua[meta.nama] = meta
+        fun bersih(s: String) = s.replace("\t", " ").replace("\n", " ").trim()
+        berkasMeta().writeText(semua.values.joinToString("\n") {
+            "${bersih(it.nama)}\t${bersih(it.folder)}\t${bersih(it.genre)}\t" +
+                if (it.publik) "1" else "0"
+        })
+    }
+
+    private fun hapusMeta(nama: String) {
+        val semua = bacaMeta()
+        semua.remove(nama)
+        fun bersih(s: String) = s.replace("\t", " ").replace("\n", " ").trim()
+        berkasMeta().writeText(semua.values.joinToString("\n") {
+            "${bersih(it.nama)}\t${bersih(it.folder)}\t${bersih(it.genre)}\t" +
+                if (it.publik) "1" else "0"
+        })
+    }
+
+    private fun semuaNamaPreset(): List<String> =
+        PRESET_BAWAAN_UI + penyimpanPreset.daftar()
+            .filter { it !in PRESET_BAWAAN_UI }
+
+    private fun pakaiPreset(nama: String) {
+        val dimuat = if (nama in PRESET_BAWAAN_UI) {
+            try { PresetMastering.presetBawaan(nama) } catch (_: Exception) { null }
+        } else penyimpanPreset.muat(nama)
+        if (dimuat == null) { pesan("Preset $nama tidak ditemukan"); return }
+        val tema = params.temaGelap; val sekrup = params.screwsAktif
+        params = dimuat
+        params.temaGelap = tema; params.screwsAktif = sekrup
+        namaPresetAktif = nama
+        tandaiBerubah(); bangunLayar()
+        pesan("Preset $nama dipakai")
+        if (trek != null) prosesHasilLalu { }
+    }
+
+    private fun presetGeser(arah: Int) {
+        val daftar = semuaNamaPreset()
+        if (daftar.isEmpty()) return
+        val kini = daftar.indexOf(namaPresetAktif)
+        val berikut = if (kini < 0) 0
+            else (kini + arah + daftar.size) % daftar.size
+        pakaiPreset(daftar[berikut])
+    }
+
+    private fun dialogPilihPresetAktif() {
+        val daftar = semuaNamaPreset()
+        dialogPilih("Preset aktif", daftar,
+            daftar.indexOf(namaPresetAktif).coerceAtLeast(0)) { i ->
+            pakaiPreset(daftar[i])
+        }
+    }
+
+    private fun bangunPreset() {
+        val p = panel("PRESET")
+        labelKe(p, "Preset aktif: $namaPresetAktif", "presetAktifLabel")
+        for (nama in PRESET_BAWAAN_UI) {
+            tombolKe(p, if (nama == namaPresetAktif) "$nama, terpilih" else nama) {
+                pakaiPreset(nama)
+            }
+        }
+        val pribadi = penyimpanPreset.daftar()
+        labelKe(p, if (pribadi.isEmpty()) "Preset pribadi: belum ada."
+            else "Preset pribadi: ${pribadi.size} preset tersimpan di HP.")
+        tombolKe(p, "Buka daftar preset, cari dan filter") { dialogDaftarPreset() }
+        tombolKe(p, "Import .ler") { pilihBerkasLer() }
+        tombolKe(p, "Ekspor .ler preset aktif") { mulaiEksporLer() }
+        tombolKe(p, "Kelola Preset") { dialogKelolaPreset() }
+        tombolKe(p, "Save preset") { dialogSimpanPreset() }
+    }
+
+    private fun dialogDaftarPreset() {
+        var cari = ""
+        var filterFolder = "Semua folder"
+        var filterGenre = "Semua genre"
+        var filterStatus = "Semua status"
+        val wadahDialog = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 16, 32, 16)
+            setBackgroundColor(warnaPanel())
+        }
+        val gulirDialog = ScrollView(this).apply { addView(wadahDialog) }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Daftar preset")
+            .setView(gulirDialog)
+            .setNegativeButton("Tutup", null)
+            .create()
+        fun segarkan() {
+            wadahDialog.removeAllViews()
+            val meta = bacaMeta()
+            val kolomCari = kolomDialog("Cari preset", cari)
+            wadahDialog.addView(kolomCari)
+            tombolKe(wadahDialog, "Cari preset dengan kata di atas") {
+                cari = kolomCari.text.toString().trim(); segarkan()
+            }
+            val folderAda = listOf("Semua folder") +
+                meta.values.map { it.folder }.filter { it.isNotBlank() }.distinct()
+            tombolKe(wadahDialog, "Filter folder: $filterFolder. Ketuk untuk memilih") {
+                dialogPilih("Filter folder", folderAda,
+                    folderAda.indexOf(filterFolder).coerceAtLeast(0)) { i ->
+                    filterFolder = folderAda[i]; segarkan()
+                }
+            }
+            val genreAda = listOf("Semua genre") +
+                meta.values.map { it.genre }.filter { it.isNotBlank() }.distinct()
+            tombolKe(wadahDialog, "Filter genre: $filterGenre. Ketuk untuk memilih") {
+                dialogPilih("Filter genre", genreAda,
+                    genreAda.indexOf(filterGenre).coerceAtLeast(0)) { i ->
+                    filterGenre = genreAda[i]; segarkan()
+                }
+            }
+            val statusAda = listOf("Semua status", "Bawaan", "Pribadi", "Public")
+            tombolKe(wadahDialog, "Filter status: $filterStatus. Ketuk untuk memilih") {
+                dialogPilih("Filter status", statusAda,
+                    statusAda.indexOf(filterStatus).coerceAtLeast(0)) { i ->
+                    filterStatus = statusAda[i]; segarkan()
+                }
+            }
+            val hasil = semuaNamaPreset().filter { nama ->
+                val m = meta[nama]
+                val bawaan = nama in PRESET_BAWAAN_UI
+                (cari.isBlank() || nama.contains(cari, ignoreCase = true)) &&
+                (filterFolder == "Semua folder" || m?.folder == filterFolder) &&
+                (filterGenre == "Semua genre" || m?.genre == filterGenre) &&
+                when (filterStatus) {
+                    "Bawaan" -> bawaan
+                    "Pribadi" -> !bawaan
+                    "Public" -> m?.publik == true
+                    else -> true
+                }
+            }
+            labelKe(wadahDialog, "Ditemukan ${hasil.size} preset.")
+            for (nama in hasil) {
+                val m = meta[nama]
+                val keterangan = buildString {
+                    append(nama)
+                    if (nama == namaPresetAktif) append(", terpilih")
+                    append(if (nama in PRESET_BAWAAN_UI) ", bawaan" else ", pribadi")
+                    if (m != null) {
+                        if (m.folder.isNotBlank()) append(", folder ${m.folder}")
+                        if (m.genre.isNotBlank()) append(", genre ${m.genre}")
+                        if (m.publik) append(", public")
+                    }
+                    append(". Ketuk untuk memakai")
+                }
+                tombolKe(wadahDialog, keterangan) {
+                    dialog.dismiss(); pakaiPreset(nama)
+                }
+            }
+            tombolKe(wadahDialog, "Import .ler") {
+                dialog.dismiss(); pilihBerkasLer()
+            }
+            tombolKe(wadahDialog, "Ekspor .ler preset aktif") {
+                dialog.dismiss(); mulaiEksporLer()
+            }
+        }
+        segarkan()
+        dialog.show()
+    }
+
+    private fun dialogKelolaPreset() {
+        val wadahDialog = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 16, 32, 16)
+            setBackgroundColor(warnaPanel())
+        }
+        val gulirDialog = ScrollView(this).apply { addView(wadahDialog) }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Kelola Preset")
+            .setView(gulirDialog)
+            .setNegativeButton("Tutup", null)
+            .create()
+        fun segarkan() {
+            wadahDialog.removeAllViews()
+            val meta = bacaMeta()
+            val pribadi = penyimpanPreset.daftar()
+            labelKe(wadahDialog, if (pribadi.isEmpty())
+                "Belum ada preset pribadi. Simpan lewat Save preset."
+                else "Preset pribadi: ${pribadi.size}, tersimpan di HP tanpa batas.")
+            for (nama in pribadi) {
+                val m = meta[nama]
+                labelKe(wadahDialog, nama + (m?.let {
+                    buildString {
+                        if (it.folder.isNotBlank()) append(", folder ${it.folder}")
+                        if (it.genre.isNotBlank()) append(", genre ${it.genre}")
+                        append(if (it.publik) ", public" else ", pribadi")
+                    }
+                } ?: ""))
+                tombolKe(wadahDialog, "Pakai preset $nama") {
+                    dialog.dismiss(); pakaiPreset(nama)
+                }
+                tombolKe(wadahDialog, "Hapus preset $nama") {
+                    penyimpanPreset.hapus(nama); hapusMeta(nama)
+                    pesan("Preset $nama dihapus")
+                    segarkan()
+                }
+            }
+        }
+        segarkan()
+        dialog.show()
+    }
+
+    private fun dialogSimpanPreset() {
+        val metaLama = bacaMeta()[namaPresetAktif]
+        val wadahDialog = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 16, 32, 16)
+            setBackgroundColor(warnaPanel())
+        }
+        val kolomNama = kolomDialog("Nama preset",
+            if (namaPresetAktif in PRESET_BAWAAN_UI) "" else namaPresetAktif)
+        val kolomFolder = kolomDialog("Folder preset", metaLama?.folder ?: "")
+        val kolomGenre = kolomDialog("Genre preset", metaLama?.genre ?: "")
+        var publik = metaLama?.publik ?: false
+        wadahDialog.addView(kolomNama)
+        wadahDialog.addView(kolomFolder)
+        wadahDialog.addView(kolomGenre)
+        saklarKe(wadahDialog, "Public", publik) { publik = it }
+        AlertDialog.Builder(this)
+            .setTitle("Save preset")
+            .setView(wadahDialog)
+            .setPositiveButton("Simpan") { _, _ ->
+                val nama = kolomNama.text.toString().trim()
+                if (nama.isBlank()) { pesan("Isi nama preset dulu"); return@setPositiveButton }
+                try {
+                    penyimpanPreset.simpan(nama, params)
+                    simpanMeta(MetaPreset(nama,
+                        kolomFolder.text.toString().trim(),
+                        kolomGenre.text.toString().trim(), publik))
+                    namaPresetAktif = nama
+                    bangunLayar()
+                    pesan("Preset $nama tersimpan di HP. Total preset pribadi: " +
+                        penyimpanPreset.daftar().size)
+                } catch (e: Exception) {
+                    pesan("Gagal menyimpan preset: ${e.message}")
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun teksLer(nama: String): String {
+        val m = bacaMeta()[nama]
+        return buildString {
+            appendLine("nama=$nama")
+            appendLine("folder=${m?.folder ?: ""}")
+            appendLine("genre=${m?.genre ?: ""}")
+            appendLine("public=${m?.publik ?: false}")
+            append(params.keTeks())
+        }
+    }
+
+    private fun mulaiEksporLer() {
+        namaEksporLer = namaPresetAktif
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TITLE, "${namaAman(namaEksporLer)}.ler")
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        startActivityForResult(intent, KODE_EKSPOR_LER)
+    }
+
+    private fun pilihBerkasLer() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            type = "*/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        startActivityForResult(intent, KODE_IMPORT_LER)
+    }
+
+    private fun imporLer(uri: Uri) {
+        thread {
+            try {
+                val teks = contentResolver.openInputStream(uri)
+                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: throw IllegalStateException("Berkas tidak bisa dibaca")
+                val metaMap = HashMap<String, String>()
+                for (baris in teks.lines()) {
+                    val i = baris.indexOf('=')
+                    if (i > 0) metaMap[baris.substring(0, i).trim()] =
+                        baris.substring(i + 1).trim()
+                }
+                val nama = metaMap["nama"]?.takeIf { it.isNotBlank() }
+                    ?: namaBerkas(uri).substringBeforeLast('.')
+                val dimuat = MasterParams.dariTeks(teks)
+                runOnUiThread {
+                    penyimpanPreset.simpan(nama, dimuat)
+                    simpanMeta(MetaPreset(nama, metaMap["folder"] ?: "",
+                        metaMap["genre"] ?: "",
+                        metaMap["public"]?.toBooleanStrictOrNull() ?: false))
+                    pesan("Preset $nama diimpor dari berkas .ler")
+                    pakaiPreset(nama)
+                }
+            } catch (e: Exception) {
+                runOnUiThread { pesan("Import .ler gagal: ${e.message}") }
+            }
+        }
+    }
+
+    // ---------- transport ----------
+    private fun bangunTransport() {
+        val p = panel("Transport")
+        val kolomMs = EditText(this).apply {
+            setText(params.fadeInMs.toInt().toString())
+            hint = "Kotak ms fade"
+            contentDescription = "Kotak ms fade, nilai milidetik untuk Fade In dan Fade Out"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            textSize = 17f
+            setTextColor(warnaTeks())
+        }
+        p.addView(kolomMs)
+        fun nilaiMs(): Float? {
+            val v = kolomMs.text.toString().trim().toFloatOrNull()
+            if (v == null || v < 0f || v > 10000f) {
+                pesan("Isi kotak ms dengan angka 0 sampai 10000")
+                return null
+            }
+            return v
+        }
+        tombolKe(p, "Fade In, kini ${params.fadeInMs.toInt()} ms", "fadeIn") {
+            val v = nilaiMs() ?: return@tombolKe
+            params.fadeInMs = v; tandaiBerubah()
+            aturTombol("fadeIn", "Fade In, kini ${v.toInt()} ms")
+            pesan("Fade In ${v.toInt()} ms")
+        }
+        tombolKe(p, "Fade Out, kini ${params.fadeOutMs.toInt()} ms", "fadeOut") {
+            val v = nilaiMs() ?: return@tombolKe
+            params.fadeOutMs = v; tandaiBerubah()
+            aturTombol("fadeOut", "Fade Out, kini ${v.toInt()} ms")
+            pesan("Fade Out ${v.toInt()} ms")
+        }
+        tombolKe(p, "RETURN TO 0") {
+            lompatKeDetik(0f); pesan("Kembali ke awal, 0:00")
+        }
+        tombolKe(p, "Previous, mundur 5 detik, ketuk dua kali ke awal") {
+            val kini = System.currentTimeMillis()
+            if (kini - ketukPreviousTerakhir < 600) {
+                lompatKeDetik(0f); pesan("Ke awal trek, 0:00")
+            } else {
+                lompatKeDetik((posisiDetik() - 5f).coerceAtLeast(0f))
+                pesan("Mundur 5 detik, posisi ${fmtWaktu(posisiDetik())}")
+            }
+            ketukPreviousTerakhir = kini
+        }
+        tombolKe(p, if (sedangMain && !jedaMain) "Pause" else "Play", "playPause") {
+            ketukPlayPause()
+        }
+        tombolKe(p, "Next, maju 5 detik") {
+            lompatKeDetik((posisiDetik() + 5f).coerceAtMost(durasiDetik()))
+            pesan("Maju 5 detik, posisi ${fmtWaktu(posisiDetik())}")
+        }
+        saklarKe(p, "Loop wilayah", params.loopAktif, "loopAktif") {
+            params.loopAktif = it
+            pesan(if (it) "Loop wilayah ${fmtWaktu(wilayahAwalDetik)} sampai " +
+                "${fmtWaktu(wilayahAkhirDetik)} aktif" else "Loop mati")
+        }
+        saklarKe(p, "MONO check", params.monoCheck, "monoCheck") {
+            params.monoCheck = it; segarkanAudio()
+            pesan(if (it) "MONO check aktif" else "MONO check mati, stereo")
+        }
+        saklarKe(p, "Master ON/OFF", params.masterAktif, "masterAktif") {
+            params.masterAktif = it; tandaiBerubah(); segarkanAudio()
+            pesan(if (it) "Master ON, bunyi hasil mastering"
+                else "Master OFF, bunyi asli")
+        }
+        tombolKe(p, if (abAsli) "A/B: kini Asli, ketuk untuk Hasil mastering"
+            else "A/B: kini Hasil mastering, ketuk untuk Asli", "ab") {
+            abAsli = !abAsli
+            aturTombol("ab", if (abAsli)
+                "A/B: kini Asli, ketuk untuk Hasil mastering"
+                else "A/B: kini Hasil mastering, ketuk untuk Asli")
+            segarkanAudio()
+            pesan(if (abAsli) "A/B: bunyi asli, level disetarakan"
+                else "A/B: hasil mastering")
+        }
+    }
+
+    // ---------- dialog pembuka ----------
+    private fun dialogKeamananLaluPanduan() {
+        AlertDialog.Builder(this)
+            .setTitle("Penting: Headphone/Monitor Safety")
+            .setMessage("Mastering bisa membuat suara jauh lebih keras. " +
+                "Kecilkan volume headphone atau monitor dulu sebelum Play, " +
+                "lalu naikkan perlahan.")
+            .setCancelable(false)
+            .setPositiveButton("Saya Mengerti & Lanjutkan") { _, _ ->
+                dialogPanduan(0)
+            }
+            .show()
+    }
+
+    private fun dialogPanduan(halaman: Int) {
+        val isi = listOf(
+            "Upload berkas MP3, WAV, FLAC, M4A, atau OGG, maksimal 200 MB. " +
+                "Atau impor dari Suno.",
+            "Pilih Preset, lalu atur alat mastering: EQ, kompresor, " +
+                "limiter, dan lainnya.",
+            "Dengarkan hasil dengan Play, bandingkan A/B asli lawan hasil.",
+            "Export hasil sebagai WAV, MP3, atau FLAC."
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Panduan Singkat ${halaman + 1}/4")
+            .setMessage(isi[halaman])
+            .setNegativeButton("Lewati", null)
+            .setPositiveButton("Lanjut") { _, _ ->
+                if (halaman < 3) dialogPanduan(halaman + 1)
+            }
+            .show()
+    }
+
+    private fun dialogWhatsNew() {
+        dialogInfo("What's New",
+            "Layar mastering lengkap tanpa login: Upload, Suno, Suno Bulk " +
+            "sampai 10 lagu, Reference Track, AD/DA Simulator, Parametric " +
+            "EQ dengan Multiband Compressor, Vintage Drive, AI Mastering " +
+            "Assistant, Compressor, HF Compressor, Limiter, Stereo Imager, " +
+            "20 preset bawaan, preset pribadi tanpa batas, import dan " +
+            "ekspor .ler, Export WAV, MP3, dan FLAC. Semua berfungsi penuh.")
+    }
+
+    private fun dialogDashboard() {
+        val t = trek
+        val isi = buildString {
+            if (t == null) appendLine("Trek: belum ada.")
+            else {
+                appendLine("Trek: ${t.nama}")
+                appendLine("Durasi: ${fmtWaktu(durasiDetik())}, ${t.sampleRate} Hz")
+            }
+            appendLine("Preset aktif: $namaPresetAktif")
+            appendLine("Platform: ${params.platform}, target " +
+                "${fmt(params.targetLufs)} LUFS")
+            val loud = loudHasil
+            if (loud != null) {
+                appendLine("Loudness hasil: Integrated " +
+                    "${fmt(loud.integratedLufs)} LUFS, True Peak " +
+                    "${fmt(loud.truePeakDb)} dBTP, LRA ${fmt(loud.lraLu)} LU")
+            } else appendLine("Loudness hasil: belum diproses.")
+            val asli = loudAsli
+            if (asli != null) appendLine("Loudness asli: Integrated " +
+                "${fmt(asli.integratedLufs)} LUFS")
+            appendLine("Status: " + when {
+                sedangProses -> "sedang memproses"
+                perluProses && t != null -> "perubahan belum diproses"
+                t != null -> "hasil siap"
+                else -> "menunggu trek"
+            })
+            appendLine("Posisi putar: ${fmtWaktu(posisiDetik())}")
+            append("Master: ${if (params.masterAktif) "ON" else "OFF"}, " +
+                "A/B: ${if (abAsli) "Asli" else "Hasil mastering"}")
+        }
+        dialogInfo("Dashboard", isi)
+    }
+
+    private fun dialogPilihanTargetLufs(sesudah: () -> Unit = {}) {
+        val daftar = PLATFORM_UI.map {
+            "${it.first}, ${fmt(it.second)} LUFS"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Pilih target LUFS")
+            .setItems(daftar.toTypedArray()) { _, i ->
+                params.platform = PLATFORM_UI[i].first
+                params.targetLufs = PLATFORM_UI[i].second
+                params.normalizeAktif = true
+                tandaiBerubah(); bangunLayar()
+                pesan("Target LUFS ${fmt(params.targetLufs)}, " +
+                    "platform ${params.platform}")
+                prosesHasilLalu { }
+                sesudah()
+            }
+            .setNegativeButton("Lewati") { _, _ ->
+                bangunLayar(); prosesHasilLalu { }; sesudah()
+            }
+            .show()
+    }
+
+    // ---------- berkas ----------
+    private fun pilihBerkasAudio(kode: Int) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             type = "audio/*"
             addCategory(Intent.CATEGORY_OPENABLE)
         }
         startActivityForResult(intent, kode)
     }
+
     private fun namaBerkas(uri: Uri): String {
         contentResolver.query(uri, null, null, null, null)?.use { kursor ->
             val idx = kursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0 && kursor.moveToFirst()) return kursor.getString(idx)
+            if (idx >= 0 && kursor.moveToFirst()) {
+                kursor.getString(idx)?.let { return it }
+            }
         }
         return "lagu.wav"
+    }
+
+    private fun ukuranBerkas(uri: Uri): Long {
+        contentResolver.query(uri, null, null, null, null)?.use { kursor ->
+            val idx = kursor.getColumnIndex(OpenableColumns.SIZE)
+            if (idx >= 0 && kursor.moveToFirst() && !kursor.isNull(idx)) {
+                return kursor.getLong(idx)
+            }
+        }
+        return -1L
+    }
+
+    private fun namaAman(nama: String): String =
+        nama.replace(Regex("[\\\\/:*?\"<>|]"), " ").trim()
+            .ifBlank { "Lagu" }.take(80)
+
+    private fun trekBaruDimuat(t: TrekAudio, dariUpload: Boolean) {
+        berhentiTotal()
+        trek = t
+        hasilMaster = null; asliSetaraLevel = null
+        loudHasil = null; spektrumHasil = null
+        grKompresorDb = null; reduksiLimiterDb = null
+        saranAsisten = null; genreTerdeteksi = ""
+        posisiFrame = 0; abAsli = false
+        wilayahAwalDetik = 0f
+        wilayahAkhirDetik = durasiDetik()
+        perluProses = true
+        bangunLayar()
+        pesan("Trek dimuat: ${t.nama}, ${fmtWaktu(durasiDetik())}")
+        if (dariUpload) dialogPilihanTargetLufs()
+        else prosesHasilLalu { }
+    }
+
+    private fun muatBerkasAudio(uri: Uri, kode: Int) {
+        val ukuran = ukuranBerkas(uri)
+        if (ukuran > MAKS_UPLOAD_BYTE) {
+            pesan("Berkas terlalu besar, maksimal 200 MB")
+            return
+        }
+        pesan("Memuat berkas audio")
+        thread {
+            try {
+                val t = PembacaAudio.baca(this, uri, namaBerkas(uri))
+                runOnUiThread {
+                    if (kode == KODE_REFERENSI) {
+                        referensi = t
+                        bangunLayar()
+                        segarkanBandingReferensi()
+                        pesan("Trek referensi dimuat: ${t.nama}")
+                    } else trekBaruDimuat(t, dariUpload = true)
+                }
+            } catch (e: Exception) {
+                runOnUiThread { pesan("Gagal memuat berkas: ${e.message}") }
+            }
+        }
+    }
+
+    private fun segarkanBandingReferensi() {
+        val t = trek; val r = referensi
+        if (t == null || r == null) {
+            aturLabel("bandingReferensi",
+                "Banding spektrum: muat trek dan referensi dulu.")
+            return
+        }
+        thread {
+            try {
+                val sm = MasterEngine.analisisSpektrum(t.sampel, t.sampleRate)
+                val sr2 = MasterEngine.analisisSpektrum(r.sampel, r.sampleRate)
+                val lm = MasterEngine.ukurLoudness(t.sampel, t.sampleRate)
+                val lr = MasterEngine.ukurLoudness(r.sampel, r.sampleRate)
+                runOnUiThread {
+                    aturLabel("bandingReferensi",
+                        "Banding spektrum, referensi dikurangi trek: " +
+                        "Sub-Bass ${fmt(sr2[0] - sm[0], 0)} dB, " +
+                        "Bass ${fmt(sr2[1] - sm[1], 0)} dB, " +
+                        "Menengah ${fmt(sr2[2] - sm[2], 0)} dB, " +
+                        "Tinggi ${fmt(sr2[3] - sm[3], 0)} dB. " +
+                        "Loudness trek ${fmt(lm.integratedLufs)} LUFS, " +
+                        "referensi ${fmt(lr.integratedLufs)} LUFS.")
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    // ---------- Suno ----------
+    private fun dialogSuno() {
+        val kolom = kolomDialog("Tempel link atau ID Suno")
+        AlertDialog.Builder(this)
+            .setTitle("Import from Suno")
+            .setView(kolom)
+            .setPositiveButton("Import") { _, _ ->
+                val tautan = kolom.text.toString().trim()
+                if (tautan.isBlank()) pesan("Tempel link atau ID Suno dulu")
+                else imporSuno(tautan)
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun imporSuno(tautan: String) {
+        pesan("Mengunduh lagu Suno publik")
+        thread {
+            try {
+                val info = Suno.ambilInfo(tautan)
+                val (byte, format) = Suno.unduhAudio(info)
+                val berkas = File(cacheDir, "suno-${info.id}.$format")
+                berkas.writeBytes(byte)
+                val t = PembacaAudio.bacaBerkas(berkas,
+                    info.judul.ifBlank { "Lagu Suno" })
+                runOnUiThread { trekBaruDimuat(t, dariUpload = true) }
+            } catch (e: Exception) {
+                runOnUiThread { pesan("Import Suno gagal: ${e.message}") }
+            }
+        }
+    }
+
+    private fun dialogSunoBulk() {
+        val wadahDialog = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 16, 32, 16)
+            setBackgroundColor(warnaPanel())
+        }
+        val kolom = kolomDialog("Tempel sampai 10 link Suno, satu link per baris",
+            multiBaris = true)
+        wadahDialog.addView(kolom)
+        labelKe(wadahDialog, "Format hasil mastering tiap lagu di dalam ZIP:")
+        val tombolFormat = ArrayList<Button>()
+        for (f in listOf("WAV", "MP3", "FLAC")) {
+            tombolFormat.add(tombolKe(wadahDialog,
+                if (f == bulkFormat) "$f, terpilih" else f) {
+                bulkFormat = f
+                for ((j, b) in tombolFormat.withIndex()) {
+                    val nama = listOf("WAV", "MP3", "FLAC")[j]
+                    val teks = if (nama == bulkFormat) "$nama, terpilih" else nama
+                    b.text = teks; b.contentDescription = teks
+                }
+                pesan("Format Suno Bulk: $f")
+            })
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Suno Bulk")
+            .setView(wadahDialog)
+            .setPositiveButton("Mastering Semua, Simpan ZIP") { _, _ ->
+                val daftar = kolom.text.toString().lines()
+                    .map { it.trim() }.filter { it.isNotBlank() }
+                when {
+                    daftar.isEmpty() -> pesan("Tempel minimal satu link Suno")
+                    daftar.size > 10 -> pesan("Suno Bulk maksimal 10 link, " +
+                        "kini ${daftar.size}")
+                    else -> {
+                        tautanBulkTertunda = daftar
+                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            type = "application/zip"
+                            putExtra(Intent.EXTRA_TITLE, "PLA-Suno-Bulk.zip")
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
+                        startActivityForResult(intent, KODE_SUNO_BULK_ZIP)
+                    }
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun kerjakanSunoBulk(uriZip: Uri) {
+        val daftar = tautanBulkTertunda
+        if (daftar.isEmpty()) return
+        val potret = params.salin()
+        val format = bulkFormat
+        pesan("Suno Bulk: memproses ${daftar.size} lagu")
+        thread {
+            var berhasil = 0
+            val gagal = ArrayList<String>()
+            try {
+                val out = contentResolver.openOutputStream(uriZip)
+                    ?: throw IllegalStateException("Tempat simpan ZIP tidak bisa dibuka")
+                ZipOutputStream(out).use { zip ->
+                    for ((indeks, tautan) in daftar.withIndex()) {
+                        try {
+                            runOnUiThread {
+                                pesan("Suno Bulk ${indeks + 1} dari ${daftar.size}")
+                            }
+                            val info = Suno.ambilInfo(tautan)
+                            val (byte, formatSumber) = Suno.unduhAudio(info)
+                            val berkas = File(cacheDir,
+                                "suno-bulk-${info.id}.$formatSumber")
+                            berkas.writeBytes(byte)
+                            val t = PembacaAudio.bacaBerkas(berkas, info.judul)
+                            val hasil = MasterEngine.proses(
+                                t.sampel, t.sampleRate, potret)
+                            val namaEntri = namaAman(info.judul) +
+                                "_Mastered." + format.lowercase()
+                            zip.putNextEntry(ZipEntry(namaEntri))
+                            tulisAudio(zip, hasil, t.sampleRate, format, info.judul)
+                            zip.closeEntry()
+                            berhasil++
+                        } catch (e: Exception) {
+                            gagal.add("lagu ${indeks + 1}: ${e.message}")
+                        }
+                    }
+                }
+                runOnUiThread {
+                    pesan("Suno Bulk selesai: $berhasil dari ${daftar.size} lagu " +
+                        "format $format masuk ZIP" +
+                        if (gagal.isEmpty()) "."
+                        else ". Gagal: ${gagal.joinToString("; ")}")
+                }
+            } catch (e: Exception) {
+                runOnUiThread { pesan("Suno Bulk gagal: ${e.message}") }
+            }
+        }
+    }
+
+    // ---------- Export ----------
+    private fun dialogExport() {
+        val t = trek ?: run { pesan("Upload trek dulu sebelum Export"); return }
+        val pilihan = listOf(
+            "WAV 16-bit", "WAV 24-bit", "WAV 32-bit float",
+            "MP3 320 kbps", "FLAC 16-bit", "FLAC 24-bit")
+        AlertDialog.Builder(this)
+            .setTitle("Export")
+            .setItems(pilihan.toTypedArray()) { _, i ->
+                when (i) {
+                    0 -> { formatEkspor = "WAV"; bitEkspor = 16 }
+                    1 -> { formatEkspor = "WAV"; bitEkspor = 24 }
+                    2 -> { formatEkspor = "WAV"; bitEkspor = 32 }
+                    3 -> formatEkspor = "MP3"
+                    4 -> { formatEkspor = "FLAC"; flacBit = 16 }
+                    5 -> { formatEkspor = "FLAC"; flacBit = 24 }
+                }
+                val nama = namaAman(t.nama.substringBeforeLast('.')) +
+                    "_Mastered." + formatEkspor.lowercase()
+                val mime = when (formatEkspor) {
+                    "MP3" -> "audio/mpeg"
+                    "FLAC" -> "audio/flac"
+                    else -> "audio/wav"
+                }
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    type = mime
+                    putExtra(Intent.EXTRA_TITLE, nama)
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                }
+                startActivityForResult(intent, KODE_EXPORT)
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun tulisAudio(out: java.io.OutputStream, sampel: FloatArray,
+                           sr: Int, format: String, judulLagu: String) {
+        when (format) {
+            "MP3" -> PenulisMp3.tulis(out, sampel, sr, 320, judulLagu, null)
+            "FLAC" -> PenulisFlac.tulis(out, sampel, sr, flacBit)
+            else -> PenulisWav.tulis(out, sampel, sr, bitEkspor)
+        }
+    }
+
+    private fun kerjakanExport(uri: Uri) {
+        val t = trek ?: return
+        val potret = params.salin()
+        val format = formatEkspor
+        pesan("Mengekspor $format")
+        thread {
+            try {
+                val hasil = MasterEngine.proses(t.sampel, t.sampleRate, potret)
+                val out = contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Tempat simpan tidak bisa dibuka")
+                out.use {
+                    tulisAudio(it, hasil, t.sampleRate, format,
+                        t.nama.substringBeforeLast('.'))
+                }
+                runOnUiThread { pesan("Export selesai: $format") }
+            } catch (e: Exception) {
+                runOnUiThread { pesan("Export gagal: ${e.message}") }
+            }
+        }
     }
 
     @Deprecated("dipakai untuk pemilih berkas")
@@ -867,115 +1996,368 @@ class MainActivity : Activity() {
         if (hasil != RESULT_OK) return
         val uri = data?.data ?: return
         when (kode) {
-            KODE_LAGU, KODE_REFERENSI -> {
-                pesan("Memuat lagu")
-                thread {
-                    try {
-                        val t = PembacaAudio.baca(this, uri, namaBerkas(uri))
-                        runOnUiThread {
-                            if (kode == KODE_LAGU) trek = t else referensi = t
-                            pesan("Dimuat: ${t.nama}")
-                            tampilHalaman()
-                        }
-                    } catch (e: Exception) {
-                        runOnUiThread { pesan("Gagal memuat: ${e.message}") }
+            KODE_UPLOAD, KODE_REFERENSI -> muatBerkasAudio(uri, kode)
+            KODE_EXPORT -> kerjakanExport(uri)
+            KODE_SUNO_BULK_ZIP -> kerjakanSunoBulk(uri)
+            KODE_IMPORT_LER -> imporLer(uri)
+            KODE_EKSPOR_LER -> thread {
+                try {
+                    val out = contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException(
+                            "Tempat simpan tidak bisa dibuka")
+                    out.use {
+                        it.write(teksLer(namaEksporLer)
+                            .toByteArray(Charsets.UTF_8))
                     }
-                }
-            }
-            KODE_BULK -> {
-                if (antreanBulk.size >= 10) pesan("Antrean bulk penuh, 10 trek")
-                else { antreanBulk.add(uri); pesan("Ditambah: ${namaBerkas(uri)}") }
-                tampilEkspor()
-            }
-            KODE_EKSPOR -> {
-                val t = trek ?: return
-                pesan("Mengekspor $formatEkspor")
-                thread {
-                    try {
-                        val hasil = MasterEngine.proses(t.sampel, t.sampleRate, params)
-                        contentResolver.openOutputStream(uri)?.use { out ->
-                            tulisHasil(out, hasil, t.sampleRate,
-                                t.nama.substringBeforeLast('.'))
-                        }
-                        runOnUiThread { pesan("Ekspor selesai $formatEkspor") }
-                    } catch (e: Exception) {
-                        runOnUiThread { pesan("Ekspor gagal: ${e.message}") }
+                    runOnUiThread {
+                        pesan("Preset $namaEksporLer diekspor sebagai .ler")
                     }
+                } catch (e: Exception) {
+                    runOnUiThread { pesan("Ekspor .ler gagal: ${e.message}") }
                 }
-            }
-            KODE_UNDUH_SUNO -> kerjakanUnduhanSuno(uri)
-        }
-    }
-
-    private fun putarHasil() {
-        val t = trek ?: run { pesan("Muat lagu dulu"); return }
-        thread {
-            val sumber = if (putarAsli) {
-                // A/B setara level: asli disamakan loudness-nya
-                val hasil = MasterEngine.proses(t.sampel, t.sampleRate, params)
-                val lm = MasterEngine.ukurLoudness(hasil, t.sampleRate).integratedLufs
-                val la = MasterEngine.ukurLoudness(t.sampel, t.sampleRate).integratedLufs
-                val g = com.pla.mastering.dsp.dbKeLinear((lm - la).coerceIn(-12f, 12f))
-                FloatArray(t.sampel.size) { t.sampel[it] * g }
-            } else MasterEngine.proses(t.sampel, t.sampleRate, params)
-            runOnUiThread {
-                putarSampel(sumber, t.sampleRate,
-                    if (putarAsli) "Memutar asli, loudness disamakan"
-                    else "Memutar hasil mastering")
             }
         }
     }
 
-    private fun putarSampel(sumber: FloatArray, sr: Int, keteranganPutar: String) {
-        berhenti()
-        sedangPutar = true
-        pesan(keteranganPutar)
+    // ---------- pemrosesan ----------
+    /** Proses trek di latar dengan MasterEngine.proses, ukur semua
+     *  meter, lalu jalankan sesudahnya di utas UI. */
+    private fun prosesHasilLalu(sesudah: () -> Unit) {
+        val t = trek ?: run { sesudah(); return }
+        if (!perluProses && hasilMaster != null) { sesudah(); return }
+        if (sedangProses) {
+            penangan.postDelayed({ prosesHasilLalu(sesudah) }, 300)
+            return
+        }
+        sedangProses = true
+        aturLabel("statusProses", "Sedang memproses hasil mastering")
+        val potret = params.salin()
         thread {
-            val batas = if (loopAktif)
-                minOf(sumber.size, cuplikanDetik * sr * 2) else sumber.size
-            val pcm = ShortArray(batas)
-            for (i in 0 until batas) {
-                pcm[i] = (sumber[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+            try {
+                val hasil = MasterEngine.proses(t.sampel, t.sampleRate, potret)
+                val loudH = MasterEngine.ukurLoudness(hasil, t.sampleRate)
+                val loudA = MasterEngine.ukurLoudness(t.sampel, t.sampleRate)
+                val spekH = MasterEngine.analisisSpektrum(hasil, t.sampleRate)
+                val spekA = MasterEngine.analisisSpektrum(t.sampel, t.sampleRate)
+                val korelasi = AsistenMastering.korelasiFase(hasil)
+                // A/B setara level: asli digeser ke loudness hasil.
+                val geserDb = (loudH.integratedLufs - loudA.integratedLufs)
+                    .coerceIn(-24f, 24f)
+                val g = linearDariDb(geserDb)
+                val asliLevel = FloatArray(t.sampel.size) {
+                    (t.sampel[it] * g).coerceIn(-1f, 1f)
+                }
+                // GR kompresor terukur: bandingkan hasil dengan varian
+                // tanpa kompresor (RMS hasil lawan varian).
+                var gr: Float? = null
+                if (potret.compAktif) {
+                    val tanpa = potret.salin(); tanpa.compAktif = false
+                    val varian = MasterEngine.proses(t.sampel, t.sampleRate, tanpa)
+                    gr = (dbDariLinear(rms(varian)) - dbDariLinear(rms(hasil)))
+                        .coerceAtLeast(0f)
+                }
+                // Reduction limiter terukur: puncak varian tanpa limiter
+                // lawan puncak hasil.
+                var reduksi: Float? = null
+                if (potret.limiterAktif) {
+                    val tanpa = potret.salin(); tanpa.limiterAktif = false
+                    val varian = MasterEngine.proses(t.sampel, t.sampleRate, tanpa)
+                    reduksi = (dbDariLinear(puncak(varian)) -
+                        dbDariLinear(puncak(hasil))).coerceAtLeast(0f)
+                }
+                runOnUiThread {
+                    hasilMaster = hasil
+                    asliSetaraLevel = asliLevel
+                    loudHasil = loudH; loudAsli = loudA
+                    spektrumHasil = spekH; spektrumAsli = spekA
+                    korelasiHasil = korelasi
+                    grKompresorDb = gr; reduksiLimiterDb = reduksi
+                    perluProses = false
+                    sedangProses = false
+                    aturLabel("statusProses", "Hasil mastering siap didengar.")
+                    segarkanSemuaMeter()
+                    sesudah()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    sedangProses = false
+                    aturLabel("statusProses", "Pemrosesan gagal: ${e.message}")
+                    pesan("Pemrosesan gagal: ${e.message}")
+                }
             }
+        }
+    }
+
+    private fun rms(sampel: FloatArray): Float {
+        if (sampel.isEmpty()) return 0f
+        var jumlah = 0.0
+        val langkah = maxOf(1, sampel.size / 200000)
+        var hitung = 0
+        var i = 0
+        while (i < sampel.size) {
+            jumlah += (sampel[i] * sampel[i]).toDouble(); hitung++
+            i += langkah
+        }
+        return if (hitung > 0) sqrt(jumlah / hitung).toFloat() else 0f
+    }
+
+    private fun puncak(sampel: FloatArray): Float {
+        var p = 0f
+        for (v in sampel) { val a = abs(v); if (a > p) p = a }
+        return p
+    }
+
+    private fun levelKanal(sampel: FloatArray): Pair<Float, Float> {
+        var pL = 0f; var pR = 0f
+        var i = 0
+        while (i + 1 < sampel.size) {
+            pL = maxOf(pL, abs(sampel[i]))
+            pR = maxOf(pR, abs(sampel[i + 1]))
+            i += 2
+        }
+        return dbDariLinear(pL) to dbDariLinear(pR)
+    }
+
+    private fun segarkanSemuaMeter() {
+        val t = trek
+        if (t == null) {
+            aturLabel("meterLR", "METERS L/R: belum ada trek.")
+            aturLabel("vuDrive", "Meter VU L/R: belum ada trek.")
+            segarkanWaveform(); segarkanFase()
+            return
+        }
+        val sumber = hasilMaster ?: t.sampel
+        val (l, r) = levelKanal(sumber)
+        aturLabel("meterLR", "METERS L/R: Kiri ${fmtDb(l)}, Kanan ${fmtDb(r)}" +
+            if (hasilMaster != null) " (hasil mastering)." else " (trek asli).")
+        aturLabel("vuDrive", "Meter VU L/R Vintage Drive: Kiri ${fmtDb(l)}, " +
+            "Kanan ${fmtDb(r)}.")
+        val loud = loudHasil
+        if (loud != null) {
+            aturLabel("loudMomentary",
+                "Momentary: ${fmt(loud.momentaryMaxLufs)} LUFS")
+            aturLabel("loudShortTerm",
+                "Short-term: ${fmt(loud.shortTermMaxLufs)} LUFS")
+            aturLabel("loudIntegrated",
+                "Integrated: ${fmt(loud.integratedLufs)} LUFS")
+            aturLabel("loudLra", "LRA: ${fmt(loud.lraLu)} LU")
+            aturLabel("loudTruePeak",
+                "True Peak: ${fmt(loud.truePeakDb)} dBTP")
+        }
+        aturLabel("spektrum", "Spektrum hasil: ${teksSpektrum(spektrumHasil ?: spektrumAsli)}")
+        aturLabel("spektrumMb",
+            "Spektrum multiband: ${teksSpektrum(spektrumHasil ?: spektrumAsli)}")
+        aturLabel("grKompresor", grKompresorDb?.let {
+            "Meter GR Compressor: pengurangan gain terukur ${fmtDb(it)}."
+        } ?: if (params.compAktif) "Meter GR Compressor: proses trek dulu."
+            else "Meter GR Compressor: kompresor OFF.")
+        aturLabel("reduksiLimiter", reduksiLimiterDb?.let {
+            "Reduction Limiter: ${fmtDb(it)}."
+        } ?: if (params.limiterAktif) "Reduction Limiter: proses trek dulu."
+            else "Reduction Limiter: limiter OFF.")
+        segarkanWaveform()
+        segarkanFase()
+        segarkanBandingReferensi()
+    }
+
+    // ---------- pemutar ----------
+    private fun posisiDetik(): Float {
+        val t = trek ?: return 0f
+        return posisiFrame.toFloat() / t.sampleRate
+    }
+
+    private fun bufferKini(): FloatArray? {
+        val t = trek ?: return null
+        return when {
+            !params.masterAktif -> t.sampel
+            abAsli -> asliSetaraLevel ?: t.sampel
+            else -> hasilMaster ?: t.sampel
+        }
+    }
+
+    private fun ketukPlayPause() {
+        val t = trek ?: run { pesan("Upload trek dulu"); return }
+        if (sedangMain && !jedaMain) {
+            jedaMain = true
+            try { jalur?.pause() } catch (_: Exception) {}
+            aturTombol("playPause", "Play")
+            pesan("Pause di ${fmtWaktu(posisiDetik())}")
+            return
+        }
+        if (sedangMain && jedaMain && perluProses) {
+            berhentiTotal(pertahankanPosisi = true)
+            pesan("Memproses perubahan")
+            prosesHasilLalu { mulaiPutar() }
+            return
+        }
+        if (sedangMain && jedaMain) {
+            jedaMain = false
+            try { jalur?.play() } catch (_: Exception) {}
+            aturTombol("playPause", "Pause")
+            pesan("Play dari ${fmtWaktu(posisiDetik())}")
+            return
+        }
+        pesan("Memproses hasil mastering")
+        prosesHasilLalu { mulaiPutar() }
+    }
+
+    private fun mulaiPutar() {
+        val t = trek ?: return
+        berhentiTotal(pertahankanPosisi = true)
+        sedangMain = true
+        jedaMain = false
+        val generasi = ++generasiPutar
+        aturTombol("playPause", "Pause")
+        pesan(if (!params.masterAktif) "Memutar bunyi asli, Master OFF"
+            else if (abAsli) "Memutar asli, level disetarakan"
+            else "Memutar hasil mastering")
+        thread {
             val track = AudioTrack.Builder()
                 .setAudioAttributes(AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                 .setAudioFormat(AudioFormat.Builder()
-                    .setSampleRate(sr)
+                    .setSampleRate(t.sampleRate)
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
-                .setBufferSizeInBytes(maxOf(pcm.size * 2, 8192))
+                .setBufferSizeInBytes(65536)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             jalur = track
             track.play()
-            do {
-                var posisi = 0
-                while (sedangPutar && posisi < pcm.size) {
-                    val tulis = track.write(pcm, posisi,
-                        minOf(8192, pcm.size - posisi))
-                    if (tulis <= 0) break
-                    posisi += tulis
+            val potongFrame = 4096
+            val pcm = ShortArray(potongFrame * 2)
+            while (sedangMain && generasi == generasiPutar) {
+                if (jedaMain) {
+                    Thread.sleep(60)
+                    continue
                 }
-            } while (sedangPutar && loopAktif)
-            berhenti()
-            runOnUiThread { if (halaman == "Beranda") tampilBeranda() }
+                val sumber = bufferKini() ?: break
+                val totalFrame = sumber.size / 2
+                if (totalFrame == 0) break
+                val akhirLoop = (wilayahAkhirDetik * t.sampleRate).toLong()
+                    .coerceIn(1, totalFrame.toLong())
+                val awalLoop = (wilayahAwalDetik * t.sampleRate).toLong()
+                    .coerceIn(0, akhirLoop - 1)
+                if (params.loopAktif && posisiFrame >= akhirLoop) {
+                    posisiFrame = awalLoop
+                }
+                if (posisiFrame >= totalFrame) {
+                    if (params.loopAktif) posisiFrame = awalLoop else break
+                }
+                val mulai = posisiFrame.toInt()
+                val jumlah = minOf(potongFrame, totalFrame - mulai,
+                    if (params.loopAktif)
+                        (akhirLoop - posisiFrame).toInt().coerceAtLeast(1)
+                    else potongFrame)
+                for (i in 0 until jumlah) {
+                    var l = sumber[(mulai + i) * 2]
+                    var r = sumber[(mulai + i) * 2 + 1]
+                    if (params.monoCheck) {
+                        val m = (l + r) / 2f; l = m; r = m
+                    }
+                    pcm[i * 2] = (l.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                    pcm[i * 2 + 1] = (r.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                }
+                val tertulis = track.write(pcm, 0, jumlah * 2)
+                if (tertulis > 0) posisiFrame += tertulis / 2
+                else Thread.sleep(20)
+            }
+            if (generasi == generasiPutar) {
+                val selesaiSendiri = sedangMain && !jedaMain &&
+                    posisiFrame >= (trek?.sampel?.size ?: 0) / 2
+                berhentiTotal(pertahankanPosisi = !selesaiSendiri)
+                runOnUiThread {
+                    aturTombol("playPause", "Play")
+                    if (selesaiSendiri) pesan("Selesai memutar")
+                }
+            }
         }
-        if (halaman == "Beranda") tampilBeranda()
     }
 
-    private fun berhenti() {
-        sedangPutar = false
-        try { jalur?.pause(); jalur?.flush(); jalur?.release() } catch (_: Exception) {}
+    private fun lompatKeDetik(detik: Float) {
+        val t = trek ?: return
+        posisiFrame = (detik.coerceIn(0f, durasiDetik()) * t.sampleRate).toLong()
+        segarkanAudio()
+        segarkanPenandaPosisi()
+    }
+
+    /** Buang bunyi lama di antrean supaya perubahan (seek, A/B, mono,
+     *  master) langsung terdengar. */
+    private fun segarkanAudio() {
+        val track = jalur ?: return
+        try {
+            val main = sedangMain && !jedaMain
+            track.pause(); track.flush()
+            if (main) track.play()
+        } catch (_: Exception) {}
+    }
+
+    private fun berhentiTotal(pertahankanPosisi: Boolean = false) {
+        sedangMain = false
+        jedaMain = false
+        generasiPutar++
+        try { jalur?.pause(); jalur?.flush(); jalur?.release() }
+        catch (_: Exception) {}
         jalur = null
+        if (!pertahankanPosisi) posisiFrame = 0
+    }
+
+    private fun mulaiPenandaPosisi() {
+        penangan.post(object : Runnable {
+            override fun run() {
+                segarkanPenandaPosisi()
+                penangan.postDelayed(this, 400)
+            }
+        })
+    }
+
+    private fun segarkanPenandaPosisi() {
+        aturLabel("posisi",
+            "Posisi: ${fmtWaktu(posisiDetik())} dari ${fmtWaktu(durasiDetik())}")
+        val seek = seekPosisi
+        if (seek != null && !seekPosisiDigeser) {
+            seek.max = (durasiDetik() * 10).toInt().coerceAtLeast(1)
+            seek.progress = (posisiDetik() * 10).toInt().coerceIn(0, seek.max)
+            seek.contentDescription = "Posisi putar, " +
+                "${fmtWaktu(posisiDetik())} dari ${fmtWaktu(durasiDetik())}"
+        }
     }
 
     companion object {
-        private const val KODE_LAGU = 1
+        private const val MAKS_UPLOAD_BYTE = 200L * 1024 * 1024
+        private const val KODE_UPLOAD = 1
         private const val KODE_REFERENSI = 2
-        private const val KODE_BULK = 3
-        private const val KODE_EKSPOR = 4
-        private const val KODE_UNDUH_SUNO = 5
+        private const val KODE_EXPORT = 3
+        private const val KODE_SUNO_BULK_ZIP = 4
+        private const val KODE_IMPORT_LER = 5
+        private const val KODE_EKSPOR_LER = 6
+        private val NAMA_KUALITAS = arrayOf("Draft", "Standard", "High")
+        private val KARAKTER_ADDA_UI = arrayOf(
+            "Transparent — Neutral Reference",
+            "Pure Reference",
+            "Urban Punch")
+        private val DAFTAR_SAMPLE_RATE =
+            listOf(44100, 48000, 88200, 96000, 176400, 192000)
+        private val PLATFORM_UI = listOf(
+            "Custom" to -14f,
+            "Spotify" to -14f,
+            "Apple Music" to -16f,
+            "iTunes" to -16f,
+            "YouTube" to -14f,
+            "Tidal" to -14f,
+            "SoundCloud" to -14f,
+            "CD Medium" to -9f,
+            "Club/Loud" to -8f)
+        private val PRESET_BAWAAN_UI = listOf(
+            "Default", "Mastering", "Loud", "Warm", "Bright", "Vintage",
+            "Punchy", "Smooth", "Aggressive", "Clean", "Deep", "Crisp",
+            "Wide", "Intimate", "Epic", "Modern", "Rock", "Electronic",
+            "Acoustic", "Cinematic")
+        private val NAMA_PITA_UI =
+            arrayOf("LOW", "LOW-MID", "MID", "HIGH-MID", "HIGH")
+        private val CROSSOVER_BAWAAN = floatArrayOf(150f, 800f, 3000f, 10000f)
+        private val FREK_EQ_BAWAAN =
+            floatArrayOf(60f, 250f, 1000f, 4000f, 12000f)
     }
 }

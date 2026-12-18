@@ -3,8 +3,10 @@ package com.pla.mastering.dsp
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-/** Hasil asisten mastering lokal: setelan siap diterapkan plus
- *  penjelasan konkret berangka, tanpa login dan tanpa kredit. */
+/** Hasil asisten mastering lokal (Analyze Track): setelan siap
+ *  diterapkan plus penjelasan konkret berangka tentang genre,
+ *  loudness, keseimbangan nada, dan saran perbaikan. Tanpa login
+ *  dan tanpa kredit. */
 data class SaranAsisten(
     val params: MasterParams,
     val penjelasan: List<String>
@@ -22,32 +24,38 @@ object AsistenMastering {
         val jelas = ArrayList<String>()
         fun angka(v: Float) = String.format("%.1f", v)
 
-        jelas.add("Loudness lagu ${angka(loud.integratedLufs)} LUFS, puncak sejati " +
-            "${angka(loud.truePeakDb)} dBTP, rentang loudness ${angka(loud.lraLu)} LU.")
+        jelas.add("Genre $genre, loudness lagu ${angka(loud.integratedLufs)} LUFS, " +
+            "puncak sejati ${angka(loud.truePeakDb)} dBTP, rentang loudness " +
+            "${angka(loud.lraLu)} LU.")
 
-        // Keseimbangan spektrum -> EQ (sudah dihitung saranOtomatis)
-        jelas.add("Spektrum terukur: Sub-Bass ${angka(spek[0])} desibel, " +
+        // Keseimbangan nada (tonal balance) -> EQ, sudah dihitung
+        // saranOtomatis dan EQ diaktifkan di sana.
+        fun gainEq(i: Int) = if (i < p.eqGainDb.size) p.eqGainDb[i] else 0f
+        jelas.add("Keseimbangan nada terukur: Sub-Bass ${angka(spek[0])} desibel, " +
             "Bass ${angka(spek[1])} desibel, Menengah ${angka(spek[2])} desibel, " +
-            "Tinggi ${angka(spek[3])} desibel. EQ disarankan Rendah " +
-            "${angka(p.eqGainDb[0])}, Rendah-Menengah ${angka(p.eqGainDb[1])}, " +
-            "Menengah ${angka(p.eqGainDb[2])}, Tinggi-Menengah " +
-            "${angka(p.eqGainDb[3])}, Tinggi ${angka(p.eqGainDb[4])} desibel " +
-            "supaya seimbang untuk genre $genre.")
+            "Tinggi ${angka(spek[3])} desibel. EQ diaktifkan dengan titik " +
+            "60 Hz ${angka(gainEq(0))}, 250 Hz ${angka(gainEq(1))}, " +
+            "1000 Hz ${angka(gainEq(2))}, 4000 Hz ${angka(gainEq(3))}, " +
+            "12000 Hz ${angka(gainEq(4))} desibel supaya seimbang untuk " +
+            "genre $genre.")
         if (spek[0] > spek[1] + 3f) {
             jelas.add("Sub-Bass terlalu menonjol dibanding Bass, rawan bergemuruh " +
-                "di speaker kecil. Pita LOW kompresor multiband diperketat.")
+                "di speaker kecil. Pita LOW kompresor multiband diperketat " +
+                "ambang ${angka(p.mbAmbangDb[0] - 3f)} desibel rasio " +
+                "${angka(p.mbRasio[0] + 1f)} banding 1.")
             p.mbAmbangDb[0] = (p.mbAmbangDb[0] - 3f).coerceAtLeast(-40f)
             p.mbRasio[0] = (p.mbRasio[0] + 1f).coerceAtMost(10f)
         }
         if (spek[3] > spek[2] - 2f) {
             jelas.add("Wilayah tinggi sangat terang, rawan kasar dan melelahkan " +
                 "telinga. Kompresor frekuensi tinggi diaktifkan ambang " +
-                "-22 desibel rasio 3 banding 1 fokus 6000 Hz.")
-            p.hfAktif = true; p.hfAmbangDb = -22f; p.hfRasio = 3f
-            p.hfFrekuensi = 6000f
+                "-20 desibel rasio 2 banding 1 fokus 10000 Hz lepas 120 ms.")
+            p.hfAktif = true; p.hfAmbangDb = -20f; p.hfRasio = 2f
+            p.hfFrekuensi = 10000f; p.hfLepasMs = 120f
         } else if (spek[3] < spek[2] - 14f) {
-            jelas.add("Wilayah tinggi redup, lagu terdengar gelap. EQ Tinggi " +
-                "dinaikkan dan kompresor HF dimatikan.")
+            jelas.add("Wilayah tinggi redup, lagu terdengar gelap. EQ titik " +
+                "12000 Hz dinaikkan ke ${angka(gainEq(4))} desibel dan " +
+                "kompresor HF dimatikan.")
             p.hfAktif = false
         }
 
@@ -74,14 +82,15 @@ object AsistenMastering {
             korelasi < 0.2f -> {
                 jelas.add("Korelasi fase rendah (${String.format("%.2f", korelasi)}), " +
                     "lagu sangat lebar dan rawan hilang sebagian saat diputar mono. " +
-                    "Lebar stereo diturunkan ke 90 persen.")
-                p.lebarPersen = 90f
+                    "Stereo imager diaktifkan dan lebar diturunkan ke 90 persen.")
+                p.stereoAktif = true; p.lebarPersen = 90f
             }
             korelasi > 0.95f && lebarKini < 15f -> {
                 jelas.add("Lagu nyaris mono (korelasi " +
-                    "${String.format("%.2f", korelasi)}). Lebar stereo dinaikkan " +
-                    "ke 120 persen supaya terasa lebih lapang, tetap aman mono.")
-                p.lebarPersen = 120f
+                    "${String.format("%.2f", korelasi)}). Stereo imager " +
+                    "diaktifkan dan lebar dinaikkan ke 120 persen supaya " +
+                    "terasa lebih lapang, tetap aman mono.")
+                p.stereoAktif = true; p.lebarPersen = 120f
             }
             else -> jelas.add("Stereo sehat: korelasi fase " +
                 "${String.format("%.2f", korelasi)}, lebar terukur " +
@@ -93,27 +102,30 @@ object AsistenMastering {
         val selisihTarget = p.targetLufs - loud.integratedLufs
         if (abs(selisihTarget) > 1f) {
             jelas.add("Target platform ${p.platform} ${angka(p.targetLufs)} LUFS, " +
-                "selisih ${angka(selisihTarget)} LU dari lagu asli. Normalisasi " +
-                "target LUFS diaktifkan supaya tidak diturunkan paksa platform.")
+                "selisih ${angka(selisihTarget)} LU dari lagu asli. Normalize " +
+                "ke target LUFS diaktifkan supaya tidak diturunkan paksa platform.")
         } else {
             jelas.add("Loudness sudah dekat target ${p.platform} " +
-                "${angka(p.targetLufs)} LUFS, normalisasi dibiarkan aktif " +
+                "${angka(p.targetLufs)} LUFS, Normalize dibiarkan aktif " +
                 "sebagai pengaman.")
         }
-        p.targetLufsAktif = true
+        p.normalizeAktif = true
         p.limiterAktif = true
-        p.limiterCeilingDb = if (seimbang) -1.0f else -1.5f
-        jelas.add("Limiter ceiling dipasang ${angka(p.limiterCeilingDb)} dBTP " +
+        p.limiterCeilingDb = if (seimbang) -0.3f else -1.0f
+        p.limiterThresholdDb = p.limiterCeilingDb
+        p.limiterReleaseMs = 50f
+        jelas.add("Limiter threshold dan ceiling dipasang " +
+            "${angka(p.limiterCeilingDb)} dB release 50 ms " +
             (if (seimbang) "(mode seimbang)" else "(mode aman)") +
             ", puncak sejati lagu asli ${angka(loud.truePeakDb)} dBTP, supaya " +
             "tidak pecah setelah diubah ke MP3 atau AAC platform.")
 
         if (genre == "Rock" || genre == "Dangdut") {
-            p.driveAktif = true
-            if (p.driveJumlah < 15f) p.driveJumlah = 15f
+            p.driveAktif = true; p.driveBypass = false
+            if (p.driveJumlah < 1.5f) p.driveJumlah = 1.5f
             jelas.add("Genre $genre cocok diberi kehangatan tabung: Vintage Drive " +
-                "${angka(p.driveJumlah)} persen tabung " +
-                (if (p.driveTabung == 0) "12AX7" else "EL84") +
+                "jumlah ${angka(p.driveJumlah)} density ${angka(p.driveDensity)} " +
+                "tabung " + (if (p.driveTabung == 0) "12AX7" else "EL84") +
                 " dengan kompensasi gain otomatis.")
         }
         return SaranAsisten(p, jelas)
