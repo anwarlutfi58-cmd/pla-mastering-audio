@@ -73,7 +73,7 @@ fun judulDariNamaBerkas(nama: String?): String {
         java.net.URLDecoder.decode(t, "UTF-8")
     } catch (_: Exception) { t }
     val titik = t.lastIndexOf('.')
-    if (titik > 0) t = t.substring(0, titik)
+    if (titik >= 0) t = t.substring(0, titik)
     t = t.replace('_', ' ').replace('-', ' ')
         .replace(Regex("\\s+"), " ").trim()
     return t.ifBlank { "Lagu tanpa judul" }
