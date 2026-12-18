@@ -12,8 +12,11 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
@@ -86,6 +89,7 @@ class MainActivity : Activity() {
     private var wilayahAkhirDetik = 0f
     private var abAsli = false
     private var pilihanEksporTertunda: PilihanEkspor? = null
+    @Volatile private var sedangEkspor = false
     private var bulkFormat = "WAV"
     private var tautanBulkTertunda: List<String> = emptyList()
     private var namaEksporLer = "Default"
@@ -122,6 +126,9 @@ class MainActivity : Activity() {
         val tombolKurangi: Button, val tombolTambah: Button,
         var nilai: Float, val ubah: (Float) -> Unit
     ) {
+        /** True saat teks kolom ditulis program (bukan ketikan
+         *  pengguna), supaya pengamat teks tidak memicu ubah lagi. */
+        var sedangDiaturProgram = false
         fun teksNilai(): String {
             val desimal = when {
                 maks - min <= 2f -> 2
@@ -138,7 +145,8 @@ class MainActivity : Activity() {
             teks.text = t
             teks.contentDescription = t
             kolom.contentDescription = "Kolom $label, kini ${format(nilai)}. " +
-                "Ketuk untuk mengisi nilai ${format(min)} sampai ${format(maks)}"
+                "Ketuk untuk mengisi nilai ${format(min)} sampai ${format(maks)}. " +
+                "Nilai langsung berlaku saat diketik, tanpa Enter"
             tombolKurangi.contentDescription =
                 "Kurangi $label, kini ${format(nilai)}"
             tombolTambah.contentDescription =
@@ -146,9 +154,25 @@ class MainActivity : Activity() {
         }
         fun aturNilai(v: Float, panggilUbah: Boolean) {
             nilai = v.coerceIn(min, maks)
+            sedangDiaturProgram = true
             kolom.setText(teksNilai())
+            sedangDiaturProgram = false
             segarkanLabel()
             if (panggilUbah) ubah(nilai)
+        }
+        /** Ketikan pengguna langsung berlaku seketika, TANPA
+         *  Enter dan tanpa menulis ulang teks kolom (kursor
+         *  tidak melompat): nilai sah langsung diteruskan ke
+         *  ubah, bunyi berubah real time pada blok berikutnya. */
+        fun terapkanKetikLangsung(): Boolean {
+            val mentah = kolom.text.toString().trim()
+                .replace(",", ".")
+                .filter { it.isDigit() || it == '.' || it == '-' }
+            val v = mentah.toFloatOrNull() ?: return false
+            nilai = v.coerceIn(min, maks)
+            segarkanLabel()
+            ubah(nilai)
+            return true
         }
         fun langkah(): Float {
             val rentang = maks - min
@@ -454,17 +478,31 @@ class MainActivity : Activity() {
             tombolKurangi, tombolTambah, nilai.coerceIn(min, maks), ubah)
         kolom.setText(ref.teksNilai())
         ref.segarkanLabel()
+        // Nilai langsung berlaku saat diketik, tanpa Enter:
+        // tiap perubahan teks yang sah langsung mengubah
+        // parameter dan bunyi real time.
+        kolom.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int,
+                                           b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int,
+                                       b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (!ref.sedangDiaturProgram) ref.terapkanKetikLangsung()
+            }
+        })
         kolom.setOnFocusChangeListener { _, fokus ->
             if (fokus) kolom.selectAll()
             else if (!ref.terapkanIsiKolom()) {
-                kolom.setText(ref.teksNilai())
+                ref.aturNilai(ref.nilai, false)
                 pesan("$label: isi angka ${format(min)} sampai ${format(maks)}")
             }
         }
+        // Enter tetap boleh, tetapi tidak wajib: nilai sudah
+        // berlaku sejak diketik.
         kolom.setOnEditorActionListener { _, aksi, _ ->
             if (aksi == EditorInfo.IME_ACTION_DONE) {
                 if (!ref.terapkanIsiKolom()) {
-                    kolom.setText(ref.teksNilai())
+                    ref.aturNilai(ref.nilai, false)
                     pesan("$label: isi angka ${format(min)} sampai ${format(maks)}")
                 } else {
                     pesan("$label: ${format(ref.nilai)}")
@@ -2197,22 +2235,69 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
+    /** Export dirender DULU ke berkas sementara di penyimpanan
+     *  aplikasi dan diverifikasi berisi, BARU pemilih simpan
+     *  dibuka. Sebab hasil 0 MB pada v1.0.17: pemilih simpan
+     *  membuat berkas tujuan kosong lebih dulu, lalu proses
+     *  mastering berjalan sesudahnya; bila HP membunuh aplikasi
+     *  saat pemilih terbuka (trek lagu besar di memori) atau
+     *  proses gagal, yang tertinggal hanya nama berkas 0 byte
+     *  dan kegagalannya diam. Sekarang isi sudah jadi dan
+     *  terverifikasi sebelum berkas tujuan dibuat, keterangan
+     *  ekspor tertunda disimpan di preferensi supaya tetap
+     *  jalan walau aplikasi dibuat ulang, dan kegagalan apa
+     *  pun menghapus berkas kosong serta menyebut sebabnya. */
     private fun mulaiExport(pilihan: PilihanEkspor) {
         val t = trek ?: run { pesan("Upload trek dulu sebelum Export"); return }
+        if (sedangEkspor) { pesan("Export sedang berjalan, tunggu selesai"); return }
+        sedangEkspor = true
         pilihanEksporTertunda = pilihan
-        val nama = namaAman(t.nama.substringBeforeLast('.')) +
-            "_Mastered." + pilihan.format.lowercase()
-        val mime = when (pilihan.format) {
-            "MP3" -> "audio/mpeg"
-            "FLAC" -> "audio/flac"
-            else -> "audio/wav"
+        val potret = params.salin()
+        EksporAudio.terapkanKeParams(potret, pilihan)
+        // Bebaskan salinan hasil mastering lama supaya memori
+        // cukup untuk proses ekspor lagu penuh.
+        hasilMaster = null; perluProses = true
+        pesan("Mengekspor ${pilihan.format}, tunggu sampai pemilih simpan muncul")
+        thread {
+            try {
+                val hasil = MasterEngine.proses(t.sampel, t.sampleRate, potret)
+                require(hasil.isNotEmpty()) { "hasil mastering kosong" }
+                val srTulis = EksporAudio.sampleRateTulis(pilihan)
+                val siap = EksporAudio.resample(hasil, t.sampleRate, srTulis)
+                val sementara = File(cacheDir,
+                    "ekspor-sementara." + pilihan.format.lowercase())
+                sementara.outputStream().use { out ->
+                    tulisAudio(out, siap, srTulis, pilihan.format,
+                        t.nama.substringBeforeLast('.'), pilihan.bitDepth)
+                }
+                require(sementara.length() > 0) {
+                    "berkas hasil ekspor kosong"
+                }
+                val nama = namaAman(t.nama.substringBeforeLast('.')) +
+                    "_Mastered." + pilihan.format.lowercase()
+                getSharedPreferences("pla-mastering", MODE_PRIVATE).edit()
+                    .putString("eksporSementaraJalur", sementara.absolutePath)
+                    .putString("eksporSementaraFormat", pilihan.format)
+                    .apply()
+                runOnUiThread {
+                    val mime = when (pilihan.format) {
+                        "MP3" -> "audio/mpeg"
+                        "FLAC" -> "audio/flac"
+                        else -> "audio/wav"
+                    }
+                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        type = mime
+                        putExtra(Intent.EXTRA_TITLE, nama)
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                    }
+                    startActivityForResult(intent, KODE_EXPORT)
+                }
+            } catch (e: Throwable) {
+                sedangEkspor = false
+                runOnUiThread { pesan("Export gagal: " +
+                    (e.message ?: "memori HP tidak cukup, coba tutup aplikasi lain")) }
+            }
         }
-        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            type = mime
-            putExtra(Intent.EXTRA_TITLE, nama)
-            addCategory(Intent.CATEGORY_OPENABLE)
-        }
-        startActivityForResult(intent, KODE_EXPORT)
     }
 
     private fun tulisAudio(out: java.io.OutputStream, sampel: FloatArray,
@@ -2226,26 +2311,57 @@ class MainActivity : Activity() {
     }
 
     private fun kerjakanExport(uri: Uri) {
-        val t = trek ?: return
-        val pilihan = pilihanEksporTertunda ?: return
-        val potret = params.salin()
-        EksporAudio.terapkanKeParams(potret, pilihan)
-        pesan("Mengekspor ${pilihan.format}")
+        // Keterangan tertunda dibaca dari preferensi juga,
+        // supaya ekspor tetap selesai walau aplikasi dibuat
+        // ulang saat pemilih simpan terbuka (trek di memori
+        // hilang, tetapi berkas sementara hasil render ada).
+        val pref = getSharedPreferences("pla-mastering", MODE_PRIVATE)
+        val jalur = pref.getString("eksporSementaraJalur", null)
+        val format = pilihanEksporTertunda?.format
+            ?: pref.getString("eksporSementaraFormat", null) ?: "WAV"
+        val sementara = jalur?.let { File(it) }
         thread {
             try {
-                val hasil = MasterEngine.proses(t.sampel, t.sampleRate, potret)
-                val srTulis = EksporAudio.sampleRateTulis(pilihan)
-                val siap = EksporAudio.resample(hasil, t.sampleRate, srTulis)
-                val out = contentResolver.openOutputStream(uri)
-                    ?: throw IllegalStateException("Tempat simpan tidak bisa dibuka")
-                out.use {
-                    tulisAudio(it, siap, srTulis, pilihan.format,
-                        t.nama.substringBeforeLast('.'), pilihan.bitDepth)
+                if (sementara == null || !sementara.exists() ||
+                    sementara.length() == 0L) {
+                    throw IllegalStateException(
+                        "hasil render ekspor tidak ditemukan, " +
+                        "ulangi Export dari menu Export")
                 }
-                runOnUiThread { pesan("Export selesai: ${pilihan.format}") }
+                val out = contentResolver.openOutputStream(uri, "wt")
+                    ?: throw IllegalStateException("Tempat simpan tidak bisa dibuka")
+                var tertulis = 0L
+                out.use { tujuan ->
+                    sementara.inputStream().use { asal ->
+                        val buf = ByteArray(128 * 1024)
+                        while (true) {
+                            val n = asal.read(buf)
+                            if (n < 0) break
+                            tujuan.write(buf, 0, n)
+                            tertulis += n
+                        }
+                    }
+                    tujuan.flush()
+                }
+                require(tertulis == sementara.length() && tertulis > 0) {
+                    "berkas tersimpan tidak utuh ($tertulis byte)"
+                }
+                val mb = String.format(Locale.US, "%.2f",
+                    tertulis / 1048576.0)
+                runOnUiThread {
+                    pesan("Export selesai: $format, $mb MB tersimpan")
+                }
             } catch (e: Throwable) {
+                // Jangan tinggalkan berkas kosong 0 MB.
+                try { DocumentsContract.deleteDocument(contentResolver, uri) }
+                catch (_: Exception) {}
                 runOnUiThread { pesan("Export gagal: " +
                     (e.message ?: "memori HP tidak cukup, coba tutup aplikasi lain")) }
+            } finally {
+                sedangEkspor = false
+                try { sementara?.delete() } catch (_: Exception) {}
+                pref.edit().remove("eksporSementaraJalur")
+                    .remove("eksporSementaraFormat").apply()
             }
         }
     }
@@ -2253,7 +2369,21 @@ class MainActivity : Activity() {
     @Deprecated("dipakai untuk pemilih berkas")
     override fun onActivityResult(kode: Int, hasil: Int, data: Intent?) {
         super.onActivityResult(kode, hasil, data)
-        if (hasil != RESULT_OK) return
+        if (hasil != RESULT_OK) {
+            if (kode == KODE_EXPORT) {
+                // Pemilih simpan dibatalkan: bersihkan render
+                // sementara, tidak ada berkas kosong tertinggal.
+                sedangEkspor = false
+                val pref = getSharedPreferences("pla-mastering", MODE_PRIVATE)
+                pref.getString("eksporSementaraJalur", null)?.let {
+                    try { File(it).delete() } catch (_: Exception) {}
+                }
+                pref.edit().remove("eksporSementaraJalur")
+                    .remove("eksporSementaraFormat").apply()
+                pesan("Export dibatalkan")
+            }
+            return
+        }
         val uri = data?.data ?: return
         when (kode) {
             KODE_UPLOAD, KODE_REFERENSI -> muatBerkasAudio(uri, kode)

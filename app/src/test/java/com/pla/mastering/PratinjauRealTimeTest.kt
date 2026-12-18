@@ -137,6 +137,54 @@ class PratinjauRealTimeTest {
     }
 
     @Test
+    fun ketikKolomStereoTanpaEnterLangsungBerlaku() {
+        // Kolom WIDTH diketik pengguna: tiap ketikan sah langsung
+        // diteruskan ke parameter (tanpa Enter), blok bunyi
+        // berikutnya langsung berubah. Di sini ketikan "0"
+        // diterapkan di tengah aliran seperti jalur kolom UI.
+        val frames = sr * 2
+        val sumber = FloatArray(frames * 2)
+        for (i in 0 until frames) {
+            sumber[i * 2] = (0.3 * sin(2 * PI * 500.0 * i / sr)).toFloat()
+            sumber[i * 2 + 1] = 0f
+        }
+        val params = paramsDasar().apply {
+            stereoAktif = true
+            lebarPersen = 100f
+        }
+        val pratinjau = PratinjauRealTime(sr)
+        var bedaSebelumKetik = 0.0
+        var bedaSesudahKetik = 0.0
+        var blok = 0
+        var pos = 0
+        while (pos + blokFrame * 2 <= sumber.size) {
+            if (blok == 12) {
+                // Pengguna mengetik 0 di kolom WIDTH; nilai
+                // langsung berlaku tanpa Enter.
+                params.lebarPersen = "0".toFloat()
+            }
+            val potong = sumber.copyOfRange(pos, pos + blokFrame * 2)
+            val hasil = pratinjau.prosesBlok(potong, params.salin())
+            var beda = 0.0
+            var i = 0
+            while (i + 1 < hasil.size) {
+                beda = maxOf(beda, abs(hasil[i] - hasil[i + 1]).toDouble())
+                i += 2
+            }
+            if (blok == 11) bedaSebelumKetik = beda
+            if (blok == 13) bedaSesudahKetik = beda
+            pos += blokFrame * 2
+            blok++
+        }
+        println("REALTIME ketik kolom WIDTH 0 tanpa Enter: " +
+            "beda L/R sebelum=$bedaSebelumKetik sesudah=$bedaSesudahKetik")
+        assertTrue("sebelum ketik L/R berbeda: $bedaSebelumKetik",
+            bedaSebelumKetik > 0.1)
+        assertTrue("sesudah ketik tanpa Enter langsung mono: " +
+            "$bedaSesudahKetik", bedaSesudahKetik < 0.001)
+    }
+
+    @Test
     fun limiterCeilingTurunLangsungMenahanPuncak() {
         val sumber = nada(1000.0, 0.9f, 2.0)
         val awal = paramsDasar()

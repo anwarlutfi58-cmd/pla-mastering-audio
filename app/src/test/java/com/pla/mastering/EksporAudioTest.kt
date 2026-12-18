@@ -4,12 +4,16 @@ import com.pla.mastering.audio.PenulisFlac
 import com.pla.mastering.audio.PenulisMp3
 import com.pla.mastering.audio.PenulisWav
 import com.pla.mastering.dsp.EksporAudio
+import com.pla.mastering.dsp.MasterEngine
 import com.pla.mastering.dsp.MasterParams
+import com.pla.mastering.dsp.PembacaWavAiff
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlin.math.abs
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -147,5 +151,94 @@ class EksporAudioTest {
             }
         }
         assertTrue(adaSync)
+    }
+
+    /** Berkas hasil ekspor harus berisi audio sungguhan, bukan
+     *  0 byte: WAV 16-bit 44,1 kHz tertulis persis begitu,
+     *  ukurannya utuh, dan bisa didekode kembali berbunyi. */
+    @Test
+    fun wav16Bit441BerkasUtuhBisaDidekodeKembali() {
+        val sampel = nada(44100, 1.0)
+        val berkas = File.createTempFile("ekspor-uji", ".wav")
+        try {
+            berkas.outputStream().use { out ->
+                PenulisWav.tulis(out, sampel, 44100, 16)
+            }
+            assertEquals(44L + sampel.size * 2L, berkas.length())
+            assertTrue("ukuran tidak nol", berkas.length() > 0)
+            val baca = PembacaWavAiff.cobaBaca(berkas)
+            assertTrue("hasil ekspor bisa didekode kembali", baca != null)
+            assertEquals(44100, baca!!.sampleRate)
+            assertEquals(sampel.size, baca.sampel.size)
+            assertTrue("isi audio ada, bukan senyap",
+                baca.sampel.any { abs(it) > 0.1f })
+            println("EKSPOR WAV 16-bit/44,1kHz: ${berkas.length()} byte, " +
+                "terdekode ${baca.sampel.size} sampel @ ${baca.sampleRate} Hz")
+        } finally {
+            berkas.delete()
+        }
+    }
+
+    /** Rantai ekspor platform dan kustom penuh: proses
+     *  mastering, resample, tulis berkas — hasil tidak nol,
+     *  format sesuai pilihan, loudness sesuai target. */
+    @Test
+    fun eksporPlatformDanKustomBerkasBerisiSesuaiPilihan() {
+        val masuk = nada(44100, 2.0)
+        // Platform Spotify: MP3 320/44,1, normalize -14 LUFS.
+        val pilihanSpotify = EksporAudio.pilihanPlatform(0)
+        val pSpotify = MasterParams()
+        EksporAudio.terapkanKeParams(pSpotify, pilihanSpotify)
+        val hasilSpotify = MasterEngine.proses(masuk, 44100, pSpotify)
+        val loudSpotify = MasterEngine.ukurLoudness(hasilSpotify, 44100)
+        assertTrue("Spotify -14 LUFS: ${loudSpotify.integratedLufs}",
+            abs(loudSpotify.integratedLufs - (-14f)) < 0.5f)
+        val mp3 = ByteArrayOutputStream()
+        PenulisMp3.tulis(mp3,
+            EksporAudio.resample(hasilSpotify, 44100,
+                EksporAudio.sampleRateTulis(pilihanSpotify)),
+            EksporAudio.sampleRateTulis(pilihanSpotify), 320, "Uji", null)
+        assertTrue("MP3 platform berisi: ${mp3.size()} byte",
+            mp3.size() > 10000)
+
+        // Kustom WAV 16-bit/48 kHz dengan Normalize dicentang.
+        val pilihanKustom = EksporAudio.pilihanKustom(
+            "WAV", 0, normalize = true, fastExport = false)
+        val pKustom = MasterParams()
+        EksporAudio.terapkanKeParams(pKustom, pilihanKustom)
+        val hasilKustom = MasterEngine.proses(masuk, 44100, pKustom)
+        val siapKustom = EksporAudio.resample(hasilKustom, 44100,
+            EksporAudio.sampleRateTulis(pilihanKustom))
+        val berkas = File.createTempFile("ekspor-kustom", ".wav")
+        try {
+            berkas.outputStream().use { out ->
+                PenulisWav.tulis(out, siapKustom,
+                    EksporAudio.sampleRateTulis(pilihanKustom),
+                    pilihanKustom.bitDepth)
+            }
+            assertEquals(44L + siapKustom.size * 2L, berkas.length())
+            val baca = PembacaWavAiff.cobaBaca(berkas)
+            assertTrue(baca != null)
+            assertEquals(48000, baca!!.sampleRate)
+            assertTrue(baca.sampel.any { abs(it) > 0.05f })
+            println("EKSPOR kustom WAV 16-bit/48kHz: " +
+                "${berkas.length()} byte, terdekode @ ${baca.sampleRate} Hz; " +
+                "MP3 Spotify ${mp3.size()} byte, " +
+                "LUFS ${loudSpotify.integratedLufs}")
+        } finally {
+            berkas.delete()
+        }
+
+        // Kustom FLAC 24-bit/48 kHz (Tidal) berisi dan berformat FLAC.
+        val pilihanTidal = EksporAudio.pilihanPlatform(4)
+        val flac = ByteArrayOutputStream()
+        PenulisFlac.tulis(flac,
+            EksporAudio.resample(hasilSpotify, 44100,
+                EksporAudio.sampleRateTulis(pilihanTidal)),
+            EksporAudio.sampleRateTulis(pilihanTidal),
+            pilihanTidal.bitDepth)
+        val fb = flac.toByteArray()
+        assertTrue("FLAC Tidal berisi: ${fb.size} byte", fb.size > 10000)
+        assertEquals("fLaC", String(fb, 0, 4, Charsets.US_ASCII))
     }
 }

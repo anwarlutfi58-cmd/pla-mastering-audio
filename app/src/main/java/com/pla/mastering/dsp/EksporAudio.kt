@@ -99,7 +99,9 @@ object EksporAudio {
     /** Resample stereo interpolasi kubik Catmull-Rom ke sample rate
      *  tujuan ekspor. */
     fun resample(sampel: FloatArray, dariSr: Int, keSr: Int): FloatArray {
-        if (dariSr == keSr || sampel.isEmpty()) return sampel.copyOf()
+        // Rate sama: pakai larik yang sama, jangan menyalin
+        // lagu penuh lagi (memori HP untuk ekspor lagu besar).
+        if (dariSr == keSr || sampel.isEmpty()) return sampel
         val frames = sampel.size / 2
         val framesKeluar = max(1, (frames.toDouble() * keSr / dariSr).roundToInt())
         val out = FloatArray(framesKeluar * 2)
