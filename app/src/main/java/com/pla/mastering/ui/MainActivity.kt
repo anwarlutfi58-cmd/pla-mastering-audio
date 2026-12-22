@@ -36,6 +36,7 @@ import com.pla.mastering.audio.Suno
 import com.pla.mastering.audio.TrekAudio
 import com.pla.mastering.dsp.AsistenMastering
 import com.pla.mastering.dsp.EksporAudio
+import com.pla.mastering.dsp.GenreMastering
 import com.pla.mastering.dsp.PilihanEkspor
 import com.pla.mastering.dsp.HasilLoudness
 import com.pla.mastering.dsp.MasterEngine
@@ -66,6 +67,10 @@ class MainActivity : Activity() {
     // ---------- keadaan ----------
     private var params: MasterParams = MasterParams()
     private var namaPresetAktif = "Default"
+    // Genre menu sendiri, terpisah dari Preset: preset bawaan
+    // tidak diubah, genre punya resep dan kolomnya sendiri.
+    private var genreAktif: String? = null
+    private val nilaiKolomGenre = HashMap<String, HashMap<String, Float>>()
     private var trek: TrekAudio? = null
     private var referensi: TrekAudio? = null
     private var hasilMaster: FloatArray? = null
@@ -235,7 +240,12 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (kelompokAktif != null) {
+        val kelompok = kelompokAktif
+        if (kelompok != null && kelompok.startsWith("Genre: ")) {
+            // Dari layar satu genre kembali ke daftar Genre.
+            kelompokAktif = "Genre"
+            bangunLayar()
+        } else if (kelompok != null) {
             kelompokAktif = null
             bangunLayar()
         } else super.onBackPressed()
@@ -580,6 +590,7 @@ class MainActivity : Activity() {
                 bangunKompresor(); bangunHf(); bangunLimiter()
             },
             "Stereo" to { bangunStereo() },
+            "Genre" to { bangunGenre() },
             "Preset" to { bangunPreset() }
         )
 
@@ -630,7 +641,12 @@ class MainActivity : Activity() {
         } else {
             labelKe(wadah, "Kelompok $kelompok. " +
                 "Tombol Kembali HP untuk ke menu kelompok.", ukuran = 18f)
-            daftarKelompok.firstOrNull { it.first == kelompok }?.second?.invoke()
+            if (kelompok.startsWith("Genre: ")) {
+                bangunGenreSatu(kelompok.removePrefix("Genre: "))
+            } else {
+                daftarKelompok.firstOrNull { it.first == kelompok }
+                    ?.second?.invoke()
+            }
         }
         bangunTransport()
 
@@ -1319,6 +1335,85 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------- genre ----------
+    /** Daftar Genre: menu sendiri, terpisah dari Preset.
+     *  Preset bawaan tidak diubah; tiap genre layarnya sendiri
+     *  dengan kolom sesuai karakter genre itu. */
+    private fun bangunGenre() {
+        val p = panel("GENRE")
+        labelKe(p, "Genre menu sendiri, terpisah dari Preset. " +
+            "Preset bawaan tidak diubah. Pilih genre, kolomnya " +
+            "sesuai karakter genre itu dan langsung terdengar " +
+            "real time saat lagu berbunyi.")
+        labelKe(p, if (genreAktif == null) "Genre aktif: belum ada."
+            else "Genre aktif: $genreAktif.", "genreAktifLabel")
+        for (genre in GenreMastering.DAFTAR) {
+            tombolKe(p, if (genre.nama == genreAktif)
+                "Menu Genre ${genre.nama}, terpilih"
+                else "Menu Genre ${genre.nama}") {
+                kelompokAktif = "Genre: ${genre.nama}"
+                bangunLayar()
+            }
+            labelKe(p, genre.keterangan)
+        }
+    }
+
+    /** Pakai resep genre [nama] dengan nilai kolom tersimpan;
+     *  bunyi berubah real time lewat tandaiBerubah. */
+    private fun pakaiGenre(nama: String) {
+        val dimuat = GenreMastering.paramsGenre(
+            nama, nilaiKolomGenre[nama] ?: emptyMap()) ?: return
+        val tema = params.temaGelap
+        params = dimuat
+        params.temaGelap = tema
+        genreAktif = nama
+        namaPresetAktif = "Genre $nama"
+        tandaiBerubah()
+    }
+
+    /** Layar satu genre: kolom khas genre itu saja, bukan kolom
+     *  umum yang sama untuk semua genre. */
+    private fun bangunGenreSatu(nama: String) {
+        val genre = GenreMastering.cari(nama)
+        if (genre == null) {
+            val p = panel("GENRE")
+            labelKe(p, "Genre $nama tidak ditemukan.")
+            return
+        }
+        val p = panel("GENRE ${genre.nama.uppercase()}")
+        labelKe(p, genre.keterangan)
+        labelKe(p, if (genreAktif == genre.nama)
+            "Genre ${genre.nama} sedang dipakai. Mengubah kolom " +
+                "langsung terdengar real time."
+            else "Mengubah kolom langsung memakai Genre " +
+                "${genre.nama} dan terdengar real time.",
+            "genreSatuStatus")
+        tombolKe(p, "Pakai Genre ${genre.nama}") {
+            pakaiGenre(genre.nama)
+            bangunLayar()
+            pesan("Genre ${genre.nama} dipakai")
+        }
+        val nilai = nilaiKolomGenre.getOrPut(genre.nama) { HashMap() }
+        for (kolom in genre.kolom) {
+            val awal = nilai[kolom.label] ?: kolom.bawaan
+            kolomKe(p, kolom.label, kolom.min, kolom.maks, awal,
+                { v -> if (kolom.satuan.isEmpty()) fmt(v)
+                    else "${fmt(v)} ${kolom.satuan}" }) { v ->
+                nilai[kolom.label] = v
+                pakaiGenre(genre.nama)
+                aturLabel("genreSatuStatus",
+                    "Genre ${genre.nama} sedang dipakai. " +
+                        "${kolom.label}: ${fmt(v)} ${kolom.satuan}.")
+            }
+        }
+        tombolKe(p, "Kembalikan Kolom Genre ${genre.nama} ke Bawaan") {
+            nilaiKolomGenre.remove(genre.nama)
+            pakaiGenre(genre.nama)
+            bangunLayar()
+            pesan("Kolom Genre ${genre.nama} kembali ke bawaan")
+        }
+    }
+
     // ---------- preset ----------
     private data class MetaPreset(val nama: String, val folder: String,
                                   val genre: String, val publik: Boolean)
@@ -1373,6 +1468,7 @@ class MainActivity : Activity() {
         params = dimuat
         params.temaGelap = tema
         namaPresetAktif = nama
+        genreAktif = null
         tandaiBerubah(); bangunLayar()
         pesan("Preset $nama dipakai")
     }
