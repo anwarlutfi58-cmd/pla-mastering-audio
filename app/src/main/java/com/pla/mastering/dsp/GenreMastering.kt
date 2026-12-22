@@ -147,12 +147,14 @@ object GenreMastering {
                 floatArrayOf(-18f, -18f, -16f, -15f, -16f),
                 floatArrayOf(2.5f, 2.5f, 2.5f, 2.5f, 2f),
                 floatArrayOf(3f, 2f, 0f, 0.5f, 1f),
-                -18f, 4f, 5f, 80f,
-                drive = 2f, density = 3f, lebar = 165f,
+                -19f, 5f, 5f, 80f,
+                drive = 3f, density = 4f, lebar = 165f,
                 karakterAdda = 2, hfAktif = true, dcFreqHz = 20f
             ).apply {
                 platform = "Club/Loud"
-                msAktif = true; msSideGain = 1.3f
+                // Lebar cukup dari Stereo Imager saja; M/S dobel
+                // membuat puncak meledak dan keras justru turun.
+                msAktif = false; msSideGain = 1.0f
             }
         },
         GenreMaster(
@@ -164,7 +166,7 @@ object GenreMastering {
                 kolomEq("Bass Dangdut Koplo", 0, 5.5f),
                 kolomVokal("Vokal Koplo", 2, 2.5f),
                 kolomEq("Treble Koplo", 4, 3.5f, -6f, 10f),
-                kolomKeras("Keras Koplo", 85f, -14f, -8f, 7f),
+                kolomKeras("Keras Koplo", 85f, -14f, -7.5f, 9f),
                 kolomLebar("Lebar Koplo", 130f, 80f, 190f)
             )
         ) {
@@ -177,8 +179,8 @@ object GenreMastering {
                 floatArrayOf(3f, 2f, 1f, 1f, 1.5f),
                 // Serang 12 ms: pukulan kendang lewat dulu baru
                 // ditekan, jadi tetap tegas tidak lembek.
-                -17f, 3.5f, 12f, 90f,
-                drive = 1.8f, density = 3f, harmonik = 0.35f,
+                -18f, 4.5f, 12f, 90f,
+                drive = 2.4f, density = 3.5f, harmonik = 0.35f,
                 lebar = 130f, karakterAdda = 2,
                 hfAktif = true, hfAmbang = -17f, hfRasio = 1.3f,
                 hfFreq = 10000f
