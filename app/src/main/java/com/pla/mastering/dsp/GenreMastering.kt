@@ -138,7 +138,7 @@ object GenreMastering {
                 kolomEq("Sub Bass DJ", 0, 7f),
                 kolomEq("Kick DJ", 1, 5f),
                 kolomVokal("Vokal DJ", 3, 2f),
-                kolomLebar("Lebar DJ", 165f, 100f, 220f),
+                kolomLebar("Lebar DJ", 185f, 100f, 220f),
                 kolomKeras("Keras DJ", 90f, -14f, -7f, 8f),
                 kolomEq("Treble DJ", 5, 2f, -6f, 10f)
             )
@@ -153,7 +153,7 @@ object GenreMastering {
                 floatArrayOf(2.5f, 2.5f, 2.5f, 2.5f, 2f),
                 floatArrayOf(3f, 2f, 0f, 0.5f, 1f),
                 -19f, 5f, 5f, 80f,
-                drive = 3f, density = 4f, lebar = 165f,
+                drive = 3f, density = 4f, lebar = 185f,
                 karakterAdda = 2, hfAktif = true, dcFreqHz = 20f
             ).apply {
                 platform = "Club/Loud"
@@ -168,7 +168,7 @@ object GenreMastering {
                 kolomEq("Bass Dangdut Koplo", 0, 5.5f),
                 kolomVokal("Vokal Koplo", 2, 2.5f),
                 kolomEq("Treble Koplo", 4, 3.5f, -6f, 10f),
-                kolomKeras("Keras Koplo", 85f, -14f, -7.5f, 9f),
+                kolomKeras("Keras Koplo", 90f, -14f, -7.5f, 9f),
                 kolomLebar("Lebar Koplo", 130f, 80f, 190f)
             )
         ) {
@@ -275,7 +275,7 @@ object GenreMastering {
                 kolomVokal("Vokal Pop Depan", 2, 2.5f),
                 kolomEq("Bass Pop Rapi", 0, 2f),
                 kolomEq("Treble Pop Bersih", 4, 2.5f, -6f, 10f),
-                kolomLebar("Lebar Pop", 130f, 70f, 200f),
+                kolomLebar("Lebar Pop", 120f, 70f, 200f),
                 kolomKeras("Keras Pop", 75f, -15f, -9f, 6f),
                 KolomGenre("Kehangatan Pop", 0f, 5f, 1.2f, "") { p, v ->
                     p.driveAktif = true
@@ -292,7 +292,7 @@ object GenreMastering {
                 floatArrayOf(3f, 2.5f, 2.5f, 2.5f, 2f),
                 floatArrayOf(1f, 0.5f, 0.5f, 0.5f, 1f),
                 -18f, 3f, 10f, 120f,
-                drive = 1.2f, density = 2.5f, lebar = 130f,
+                drive = 1.2f, density = 2.5f, lebar = 120f,
                 hfAktif = true, hfAmbang = -18f, hfFreq = 12000f
             )
         },
