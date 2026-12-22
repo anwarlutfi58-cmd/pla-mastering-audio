@@ -50,11 +50,16 @@ object GenreMastering {
             p.eqAktif = true
         }
 
+    /** Kolom Lebar: pelebaran utama lewat gain Side M/S di tahap
+     *  AD/DA (sebelum limiter, jadi puncak tetap terkendali dan
+     *  keras tidak turun), ditambah sedikit Stereo Imager. */
     private fun kolomLebar(label: String, bawaan: Float,
                            min: Float = 60f, maks: Float = 220f) =
         KolomGenre(label, min, maks, bawaan, "persen") { p, v ->
+            p.msAktif = true
+            p.msSideGain = v / 100f
             p.stereoAktif = true
-            p.lebarPersen = v
+            p.lebarPersen = 100f + (v - 100f) * 0.3f
         }
 
     /** Kolom Keras 0..100: menaikkan loudness gain dan target
@@ -152,9 +157,6 @@ object GenreMastering {
                 karakterAdda = 2, hfAktif = true, dcFreqHz = 20f
             ).apply {
                 platform = "Club/Loud"
-                // Lebar cukup dari Stereo Imager saja; M/S dobel
-                // membuat puncak meledak dan keras justru turun.
-                msAktif = false; msSideGain = 1.0f
             }
         },
         GenreMaster(
