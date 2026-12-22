@@ -59,7 +59,7 @@ object GenreMastering {
             p.msAktif = true
             p.msSideGain = v / 100f
             p.stereoAktif = true
-            p.lebarPersen = 100f + (v - 100f) * 0.3f
+            p.lebarPersen = 100f + (v - 100f) * 0.15f
         }
 
     /** Kolom Keras 0..100: menaikkan loudness gain dan target
@@ -153,7 +153,7 @@ object GenreMastering {
                 floatArrayOf(2.5f, 2.5f, 2.5f, 2.5f, 2f),
                 floatArrayOf(3f, 2f, 0f, 0.5f, 1f),
                 -19f, 5f, 5f, 80f,
-                drive = 3f, density = 4f, lebar = 185f,
+                drive = 4.5f, density = 5f, lebar = 185f,
                 karakterAdda = 2, hfAktif = true, dcFreqHz = 20f
             ).apply {
                 platform = "Club/Loud"
@@ -181,8 +181,8 @@ object GenreMastering {
                 floatArrayOf(3f, 2f, 1f, 1f, 1.5f),
                 // Serang 12 ms: pukulan kendang lewat dulu baru
                 // ditekan, jadi tetap tegas tidak lembek.
-                -18f, 4.5f, 12f, 90f,
-                drive = 2.4f, density = 3.5f, harmonik = 0.35f,
+                -19f, 5f, 12f, 90f,
+                drive = 3.5f, density = 4.5f, harmonik = 0.35f,
                 lebar = 130f, karakterAdda = 2,
                 hfAktif = true, hfAmbang = -17f, hfRasio = 1.3f,
                 hfFreq = 10000f
