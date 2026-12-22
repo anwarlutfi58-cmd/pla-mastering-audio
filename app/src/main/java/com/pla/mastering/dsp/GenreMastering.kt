@@ -130,8 +130,8 @@ object GenreMastering {
             "Bass sub dan kick menghentak, vokal tetap jernih, " +
                 "stereo lebar, suara keras untuk lantai dansa.",
             listOf(
-                kolomEq("Sub Bass DJ", 0, 5f),
-                kolomEq("Kick DJ", 1, 4f),
+                kolomEq("Sub Bass DJ", 0, 7f),
+                kolomEq("Kick DJ", 1, 5f),
                 kolomVokal("Vokal DJ", 3, 2f),
                 kolomLebar("Lebar DJ", 165f, 100f, 220f),
                 kolomKeras("Keras DJ", 90f, -14f, -7f, 8f),
@@ -140,11 +140,13 @@ object GenreMastering {
         ) {
             dasar(
                 floatArrayOf(45f, 90f, 250f, 3000f, 8000f, 14000f),
-                floatArrayOf(5f, 4f, 0f, 2f, 1.5f, 2f),
+                floatArrayOf(7f, 5f, 0f, 2f, 1.5f, 2f),
                 floatArrayOf(100f, 400f, 2000f, 8000f),
-                floatArrayOf(-24f, -20f, -16f, -15f, -16f),
-                floatArrayOf(4f, 3.5f, 2.5f, 2.5f, 2f),
-                floatArrayOf(2f, 1.5f, 0f, 0.5f, 1f),
+                // Pita rendah tidak ditekan keras: sub dan kick
+                // harus benar naik, bukan habis dikompres.
+                floatArrayOf(-18f, -18f, -16f, -15f, -16f),
+                floatArrayOf(2.5f, 2.5f, 2.5f, 2.5f, 2f),
+                floatArrayOf(3f, 2f, 0f, 0.5f, 1f),
                 -18f, 4f, 5f, 80f,
                 drive = 2f, density = 3f, lebar = 165f,
                 karakterAdda = 2, hfAktif = true, dcFreqHz = 20f
@@ -159,7 +161,7 @@ object GenreMastering {
                 "treble keras berkilau, suara keras khas koplo.",
             listOf(
                 kolomEq("Kendang Koplo", 1, 4.5f),
-                kolomEq("Bass Dangdut Koplo", 0, 4f),
+                kolomEq("Bass Dangdut Koplo", 0, 5.5f),
                 kolomVokal("Vokal Koplo", 2, 2.5f),
                 kolomEq("Treble Koplo", 4, 3.5f, -6f, 10f),
                 kolomKeras("Keras Koplo", 85f, -14f, -8f, 7f),
@@ -168,11 +170,11 @@ object GenreMastering {
         ) {
             dasar(
                 floatArrayOf(70f, 180f, 900f, 3000f, 10000f),
-                floatArrayOf(4f, 4.5f, 2.5f, 1.9f, 3.5f),
+                floatArrayOf(5.5f, 4.5f, 2.5f, 1.9f, 3.5f),
                 floatArrayOf(120f, 500f, 2500f, 8000f),
-                floatArrayOf(-22f, -20f, -16f, -15f, -16f),
-                floatArrayOf(3.5f, 3f, 2.5f, 2.5f, 2f),
-                floatArrayOf(2f, 2f, 1f, 1f, 1.5f),
+                floatArrayOf(-18f, -18f, -16f, -15f, -16f),
+                floatArrayOf(2.2f, 2.5f, 2.5f, 2.5f, 2f),
+                floatArrayOf(3f, 2f, 1f, 1f, 1.5f),
                 // Serang 12 ms: pukulan kendang lewat dulu baru
                 // ditekan, jadi tetap tegas tidak lembek.
                 -17f, 3.5f, 12f, 90f,
@@ -326,7 +328,7 @@ object GenreMastering {
             "Sub 808 dalam, kick tegas, vokal rap jelas, " +
                 "treble berkilau, keras dan lebar.",
             listOf(
-                kolomEq("Sub 808 Hip-Hop", 0, 5f),
+                kolomEq("Sub 808 Hip-Hop", 0, 6f),
                 kolomEq("Kick Hip-Hop", 1, 3.5f),
                 kolomVokal("Vokal Hip-Hop", 3, 2f),
                 kolomEq("Treble Hip-Hop", 4, 2f, -6f, 10f),
@@ -336,11 +338,11 @@ object GenreMastering {
         ) {
             dasar(
                 floatArrayOf(40f, 90f, 300f, 3000f, 12000f),
-                floatArrayOf(5f, 3.5f, 0f, 2f, 2f),
+                floatArrayOf(6f, 3.5f, 0f, 2f, 2f),
                 floatArrayOf(90f, 350f, 2000f, 8000f),
-                floatArrayOf(-24f, -20f, -16f, -15f, -16f),
-                floatArrayOf(4f, 3.5f, 2.5f, 2.5f, 2f),
-                floatArrayOf(2f, 1.5f, 0f, 0.5f, 1f),
+                floatArrayOf(-18f, -18f, -16f, -15f, -16f),
+                floatArrayOf(2.5f, 2.5f, 2.5f, 2.5f, 2f),
+                floatArrayOf(3f, 2f, 0f, 0.5f, 1f),
                 -18f, 4f, 6f, 90f,
                 drive = 1.6f, density = 3f, lebar = 135f,
                 karakterAdda = 2, hfAktif = true, dcFreqHz = 18f
