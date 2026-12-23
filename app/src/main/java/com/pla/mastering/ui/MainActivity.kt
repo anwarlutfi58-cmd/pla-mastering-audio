@@ -104,6 +104,7 @@ class MainActivity : Activity() {
     @Volatile private var jedaMain = false
     @Volatile private var posisiFrame = 0L
     @Volatile private var generasiPutar = 0
+    @Volatile private var loopLaguAktif = false
     private var jalur: AudioTrack? = null
     private var ketukPreviousTerakhir = 0L
     private val penangan = Handler(Looper.getMainLooper())
@@ -220,7 +221,7 @@ class MainActivity : Activity() {
         gulir = ScrollView(this)
         wadah = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(28, 28, 28, 48)
+            setPadding(16, 12, 16, 32)
         }
         gulir.addView(wadah)
         setContentView(gulir)
@@ -351,19 +352,19 @@ class MainActivity : Activity() {
         val p = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(warnaPanel())
-            setPadding(24, 18, 24, 18)
+            setPadding(16, 12, 16, 12)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = 20; bottomMargin = 4
+                topMargin = 12; bottomMargin = 2
             }
         }
         p.addView(TextView(this).apply {
             text = judulPanel
-            textSize = 20f
+            textSize = 18f
             setTextColor(warnaTeks())
             contentDescription = "Panel $judulPanel"
-            setPadding(0, 4, 0, 12)
+            setPadding(0, 2, 0, 6)
         })
         wadah.addView(p)
         return p
@@ -375,7 +376,7 @@ class MainActivity : Activity() {
             text = teks; textSize = ukuran
             setTextColor(warnaTeks())
             contentDescription = teks
-            setPadding(0, 8, 0, 8)
+            setPadding(0, 4, 0, 4)
         }
         induk.addView(tv)
         if (kunci != null) labelDinamis[kunci] = tv
@@ -389,14 +390,14 @@ class MainActivity : Activity() {
     private fun tombolKe(induk: LinearLayout, teks: String, kunci: String? = null,
                          aksi: () -> Unit): Button {
         val b = Button(this).apply {
-            text = teks; contentDescription = teks; textSize = 17f
+            text = teks; contentDescription = teks; textSize = 16f
             setTextColor(warnaTeks())
             setBackgroundColor(warnaTombol())
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            setPadding(24, 18, 24, 18)
+            setPadding(18, 12, 18, 12)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 8 }
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 6 }
             setOnClickListener { aksi() }
         }
         induk.addView(b)
@@ -414,6 +415,10 @@ class MainActivity : Activity() {
 
     private fun aturTombol(kunci: String, teks: String) {
         tombolDinamis[kunci]?.let { it.text = teks; it.contentDescription = teks }
+        if (kunci == "playPause")
+            tombolDinamis["playPauseAtas"]?.let {
+                it.text = teks; it.contentDescription = teks
+            }
     }
 
     private fun saklarKe(induk: LinearLayout, label: String, nilai: Boolean,
@@ -422,7 +427,7 @@ class MainActivity : Activity() {
             text = label; isChecked = nilai; textSize = 17f
             setTextColor(warnaTeks())
             contentDescription = "$label, ${if (nilai) "ON" else "OFF"}"
-            setPadding(0, 12, 0, 12)
+            setPadding(0, 8, 0, 8)
             setOnCheckedChangeListener { _, v ->
                 contentDescription = "$label, ${if (v) "ON" else "OFF"}"
                 if (!menjagaSaklar) ubah(v)
@@ -615,15 +620,17 @@ class MainActivity : Activity() {
             pesan(if (params.temaGelap) "Tema gelap aktif"
                 else "Tema terang aktif")
         }
-        labelKe(wadah, "PLA Mastering Audio", ukuran = 24f)
+        labelKe(wadah, "PLA Mastering Audio", ukuran = 20f)
         labelKe(wadah, trek?.let {
             "Trek: ${it.nama}, ${fmtWaktu(durasiDetik())}, ${it.sampleRate} Hz"
         } ?: "Belum ada trek. Upload atau impor Suno dulu.", "infoTrek")
-        labelKe(wadah, if (perluProses && trek != null)
-            "Pratinjau real time: perubahan kontrol langsung terdengar " +
-                "saat lagu berbunyi."
+        if (kelompokAktif == null) labelKe(wadah,
+            if (perluProses && trek != null)
+                "Pratinjau real time: perubahan kontrol langsung " +
+                    "terdengar saat lagu berbunyi."
             else if (trek == null) "Siap."
             else "Hasil mastering siap didengar.", "statusProses")
+        bangunPemutarAtas()
 
         val kelompok = kelompokAktif
         if (kelompok == null) {
@@ -639,8 +646,7 @@ class MainActivity : Activity() {
                 tombolKe(menu, "Menu Export") { dialogExport() },
                 "Menu Export")
         } else {
-            labelKe(wadah, "Kelompok $kelompok. " +
-                "Tombol Kembali HP untuk ke menu kelompok.", ukuran = 18f)
+            labelKe(wadah, "Menu $kelompok", ukuran = 18f)
             if (kelompok.startsWith("Genre: ")) {
                 bangunGenreSatu(kelompok.removePrefix("Genre: "))
             } else {
@@ -652,6 +658,23 @@ class MainActivity : Activity() {
 
         gulir.post { gulir.scrollTo(0, posisiGulir) }
         segarkanSemuaMeter()
+    }
+
+    /** Pemutar ringkas di atas, bersih dan rapi: Play/Pause dan
+     *  Loop mengulangi lagu langsung terjangkau di menu mana pun
+     *  tanpa gulir panjang. Transport lengkap tetap di bawah. */
+    private fun bangunPemutarAtas() {
+        val p = panel("Pemutar")
+        kunciSampaiTrekDimuat(
+            tombolKe(p, if (sedangMain && !jedaMain) "Pause" else "Play",
+                "playPauseAtas") { ketukPlayPause() },
+            if (sedangMain && !jedaMain) "Pause" else "Play")
+        saklarKe(p, "Loop mengulangi lagu", loopLaguAktif, "loopLagu") {
+            loopLaguAktif = it
+            aturSaklar("loopLaguBawah", it)
+            pesan(if (it) "Loop mengulangi lagu aktif, lagu diulang " +
+                "dari awal terus" else "Loop mengulangi lagu mati")
+        }
     }
 
     private fun bangunBilahAtas() {
@@ -1341,10 +1364,8 @@ class MainActivity : Activity() {
      *  dengan kolom sesuai karakter genre itu. */
     private fun bangunGenre() {
         val p = panel("GENRE")
-        labelKe(p, "Genre menu sendiri, terpisah dari Preset. " +
-            "Preset bawaan tidak diubah. Pilih genre, kolomnya " +
-            "sesuai karakter genre itu dan langsung terdengar " +
-            "real time saat lagu berbunyi.")
+        labelKe(p, "Pilih genre. Kolomnya sesuai karakter " +
+            "genre itu, langsung terdengar real time.")
         labelKe(p, if (genreAktif == null) "Genre aktif: belum ada."
             else "Genre aktif: $genreAktif.", "genreAktifLabel")
         for (genre in GenreMastering.DAFTAR) {
@@ -1354,7 +1375,6 @@ class MainActivity : Activity() {
                 kelompokAktif = "Genre: ${genre.nama}"
                 bangunLayar()
             }
-            labelKe(p, genre.keterangan)
         }
     }
 
@@ -1781,6 +1801,12 @@ class MainActivity : Activity() {
             lompatKeDetik((posisiDetik() + 5f).coerceAtMost(durasiDetik()))
             pesan("Maju 5 detik, posisi ${fmtWaktu(posisiDetik())}")
         }
+        saklarKe(p, "Loop mengulangi lagu", loopLaguAktif, "loopLaguBawah") {
+            loopLaguAktif = it
+            aturSaklar("loopLagu", it)
+            pesan(if (it) "Loop mengulangi lagu aktif, lagu diulang " +
+                "dari awal terus" else "Loop mengulangi lagu mati")
+        }
         saklarKe(p, "Loop wilayah", params.loopAktif, "loopAktif") {
             params.loopAktif = it
             pesan(if (it) "Loop wilayah ${fmtWaktu(wilayahAwalDetik)} sampai " +
@@ -2166,6 +2192,7 @@ class MainActivity : Activity() {
     private fun dialogExport() {
         val t = trek ?: run { pesan("Upload trek dulu sebelum Export"); return }
         var formatKustom = EksporAudio.FORMAT_BAWAAN
+        var bangunKualitasDialog: () -> Unit = {}
         val akar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(warnaLatar())
@@ -2246,9 +2273,15 @@ class MainActivity : Activity() {
         }
 
         // EXPORT KUSTOM: format WAV|MP3|FLAC, bawaan WAV terpilih.
+        // Kualitas menyesuaikan format: MP3 pilih 320/128 kbps
+        // (sample rate otomatis 44,1 kHz), WAV 16-bit
+        // 44,1/48/96 kHz, FLAC 24-bit 48/96 kHz.
         akar.addView(teksDialog("EXPORT KUSTOM", 18f))
         akar.addView(teksDialog("Format"))
         val tombolFormat = mutableListOf<Button>()
+        val wadahKualitas = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
         fun segarkanFormat() {
             tombolFormat.forEachIndexed { i, b ->
                 val nama = EksporAudio.FORMAT_KUSTOM[i]
@@ -2262,7 +2295,7 @@ class MainActivity : Activity() {
         val barisFormat = barisDialog()
         EksporAudio.FORMAT_KUSTOM.forEach { nama ->
             val b = tombolDialog(nama, "Format $nama") {
-                formatKustom = nama; segarkanFormat()
+                formatKustom = nama; segarkanFormat(); bangunKualitasDialog()
             }
             tombolFormat.add(b)
             barisFormat.addView(b)
@@ -2295,23 +2328,34 @@ class MainActivity : Activity() {
             "Untuk HP spesifikasi rendah: pemrosesan lebih ringan " +
                 "dan ekspor lebih cepat.")
 
-        // Kualitas 2x2; ketuk kualitas langsung ekspor kustom.
-        akar.addView(teksDialog("Kualitas"))
-        EksporAudio.KUALITAS.chunked(2).forEach { kelompok ->
-            val baris = barisDialog()
-            kelompok.forEach { (bit, sr) ->
-                val indeks = EksporAudio.KUALITAS.indexOf(bit to sr)
-                val label = EksporAudio.labelKualitas(bit, sr)
-                baris.addView(tombolDialog(label,
-                    "Export kustom kualitas $label") {
-                    dialog.dismiss()
-                    mulaiExport(EksporAudio.pilihanKustom(
-                        formatKustom, indeks,
-                        centangNormalize.isChecked, centangFast.isChecked))
-                })
-            }
-            akar.addView(baris)
+        // Kualitas per format; ketuk kualitas langsung ekspor.
+        akar.addView(wadahKualitas)
+        bangunKualitasDialog = {
+            wadahKualitas.removeAllViews()
+            wadahKualitas.addView(teksDialog(when (formatKustom) {
+                "MP3" -> "Kualitas MP3, sample rate otomatis 44,1 kHz"
+                "FLAC" -> "Kualitas FLAC 24-bit"
+                else -> "Kualitas WAV 16-bit"
+            }))
+            EksporAudio.kualitasUntuk(formatKustom).chunked(2)
+                .forEach { kelompok ->
+                    val baris = barisDialog()
+                    kelompok.forEach { k ->
+                        val indeks = EksporAudio
+                            .kualitasUntuk(formatKustom).indexOf(k)
+                        baris.addView(tombolDialog(k.label,
+                            "Export kustom ${k.label}") {
+                            dialog.dismiss()
+                            mulaiExport(EksporAudio.pilihanKustom(
+                                formatKustom, indeks,
+                                centangNormalize.isChecked,
+                                centangFast.isChecked))
+                        })
+                    }
+                    wadahKualitas.addView(baris)
+                }
         }
+        bangunKualitasDialog()
 
         // Kotak catatan bawah.
         akar.addView(TextView(this).apply {
@@ -2353,7 +2397,8 @@ class MainActivity : Activity() {
         // Bebaskan salinan hasil mastering lama supaya memori
         // cukup untuk proses ekspor lagu penuh.
         hasilMaster = null; perluProses = true
-        pesan("Mengekspor ${pilihan.format}, tunggu sampai pemilih simpan muncul")
+        pesan("Mengekspor ${EksporAudio.keterangan(pilihan)}, " +
+            "tunggu sampai pemilih simpan muncul")
         thread {
             try {
                 val hasil = MasterEngine.proses(t.sampel, t.sampleRate, potret)
@@ -2364,7 +2409,8 @@ class MainActivity : Activity() {
                     "ekspor-sementara." + pilihan.format.lowercase())
                 sementara.outputStream().use { out ->
                     tulisAudio(out, siap, srTulis, pilihan.format,
-                        t.nama.substringBeforeLast('.'), pilihan.bitDepth)
+                        t.nama.substringBeforeLast('.'), pilihan.bitDepth,
+                        pilihan.bitrateKbps)
                 }
                 require(sementara.length() > 0) {
                     "berkas hasil ekspor kosong"
@@ -2398,9 +2444,10 @@ class MainActivity : Activity() {
 
     private fun tulisAudio(out: java.io.OutputStream, sampel: FloatArray,
                            sr: Int, format: String, judulLagu: String,
-                           bitDepth: Int = 24) {
+                           bitDepth: Int = 24, bitrateKbps: Int = 320) {
         when (format) {
-            "MP3" -> PenulisMp3.tulis(out, sampel, sr, 320, judulLagu, null)
+            "MP3" -> PenulisMp3.tulis(out, sampel, sr, bitrateKbps,
+                judulLagu, null)
             "FLAC" -> PenulisFlac.tulis(out, sampel, sr, bitDepth)
             else -> PenulisWav.tulis(out, sampel, sr, bitDepth)
         }
@@ -2444,8 +2491,10 @@ class MainActivity : Activity() {
                 }
                 val mb = String.format(Locale.US, "%.2f",
                     tertulis / 1048576.0)
+                val keterangan = pilihanEksporTertunda
+                    ?.let { EksporAudio.keterangan(it) } ?: format
                 runOnUiThread {
-                    pesan("Export selesai: $format, $mb MB tersimpan")
+                    pesan("Export selesai: $keterangan, $mb MB tersimpan")
                 }
             } catch (e: Throwable) {
                 // Jangan tinggalkan berkas kosong 0 MB.
@@ -2721,6 +2770,11 @@ class MainActivity : Activity() {
                 if (posisiFrame >= totalFrame) {
                     if (params.loopAktif) {
                         posisiFrame = awalLoop
+                        perluSeedRiwayat = true
+                    } else if (loopLaguAktif) {
+                        // Loop mengulangi lagu: kembali ke awal
+                        // dan terus berbunyi.
+                        posisiFrame = 0
                         perluSeedRiwayat = true
                     } else break
                 }

@@ -98,8 +98,8 @@ class GenreMasteringTest {
         }
         // Kolom khas sesuai perintah Bos.
         val dj = GenreMastering.cari("DJ")!!.kolom.map { it.label }
-        for (wajib in listOf("Sub Bass DJ", "Kick DJ", "Vokal DJ",
-            "Lebar DJ", "Keras DJ"))
+        for (wajib in listOf("Bass Halus DJ 42 Hz", "Kick DJ",
+            "Vokal DJ", "Lebar DJ", "Volume DJ Pengguna"))
             assertTrue("Kolom DJ $wajib harus ada", wajib in dj)
         val koplo = GenreMastering.cari("Koplo")!!.kolom.map { it.label }
         for (wajib in listOf("Kendang Koplo", "Bass Dangdut Koplo",
@@ -128,7 +128,7 @@ class GenreMasteringTest {
     }
 
     @Test
-    fun bunyiDjSubKickLebarKerasTerukur() {
+    fun bunyiDjBassHalusTidakDikeraskanTerukur() {
         val asli = laguUji()
         val dj = prosesGenre("DJ")
         val pop = prosesGenre("Pop")
@@ -146,13 +146,30 @@ class GenreMasteringTest {
             rmsSampingTengah(dj) > rmsSampingTengah(asli) * 1.15)
         assertTrue("Lebar DJ harus di atas Pop",
             rmsSampingTengah(dj) > rmsSampingTengah(pop))
-        // Keras DJ di atas Pop, puncak tetap di bawah ceiling.
+        // Volume diserahkan pengguna: DJ tidak dikeraskan,
+        // tidak loudness gain, tidak normalize, output 0 dB,
+        // ceiling -1 dB supaya bass tidak pecah.
+        val pDj = GenreMastering.paramsGenre("DJ")!!
+        assertTrue("DJ loudness gain mati", !pDj.loudnessGainAktif)
+        assertEquals(0f, pDj.loudnessGainDb, 0.001f)
+        assertTrue("DJ normalize mati", !pDj.normalizeAktif)
+        assertEquals(0f, pDj.outputGainDb, 0.001f)
+        assertEquals(-1f, pDj.limiterCeilingDb, 0.001f)
+        assertEquals(42f, pDj.eqFreqHz[0], 0.001f)
         val lufsDj = MasterEngine.ukurLoudness(dj, sr).integratedLufs
         val lufsPop = MasterEngine.ukurLoudness(pop, sr).integratedLufs
-        assertTrue("LUFS DJ $lufsDj harus di atas Pop $lufsPop",
-            lufsDj > lufsPop + 0.5f)
-        assertTrue("Puncak DJ ${puncak(dj)} tidak pecah",
-            puncak(dj) <= 0.98f)
+        assertTrue("LUFS DJ $lufsDj tidak dipaksa keras di atas Pop $lufsPop",
+            lufsDj < lufsPop)
+        assertTrue("Puncak DJ ${puncak(dj)} tidak pecah di bawah -1 dB",
+            puncak(dj) <= 0.90f)
+        // Bass 40-45 Hz naik halus terhadap vokal, dan harmonik
+        // gemberet 126 Hz (3x42) tidak ikut meledak.
+        for (f in listOf(40.0, 42.0, 45.0)) {
+            val rasioDj = energi(dj, f) / energi(dj, 1000.0)
+            val rasioAsli = energi(asli, f) / energi(asli, 1000.0)
+            assertTrue("Bass $f Hz DJ $rasioDj naik dari asli $rasioAsli",
+                rasioDj > rasioAsli)
+        }
     }
 
     @Test
@@ -184,11 +201,13 @@ class GenreMasteringTest {
 
     @Test
     fun kolomGenreBenarMengubahBunyi() {
-        val subKecil = prosesGenre("DJ", mapOf("Sub Bass DJ" to -6f))
-        val subBesar = prosesGenre("DJ", mapOf("Sub Bass DJ" to 12f))
+        val subKecil = prosesGenre("DJ",
+            mapOf("Bass Halus DJ 42 Hz" to -6f))
+        val subBesar = prosesGenre("DJ",
+            mapOf("Bass Halus DJ 42 Hz" to 8f))
         val rasioKecil = energi(subKecil, 45.0) / energi(subKecil, 1000.0)
         val rasioBesar = energi(subBesar, 45.0) / energi(subBesar, 1000.0)
-        assertTrue("Kolom Sub Bass DJ mengubah bunyi: " +
+        assertTrue("Kolom Bass Halus DJ mengubah bunyi: " +
             "$rasioKecil -> $rasioBesar", rasioBesar > rasioKecil * 1.5)
 
         val kendangKecil = prosesGenre("Koplo",
@@ -201,7 +220,7 @@ class GenreMasteringTest {
             rb > rk * 1.5)
 
         val sempit = prosesGenre("DJ", mapOf("Lebar DJ" to 100f))
-        val lebar = prosesGenre("DJ", mapOf("Lebar DJ" to 220f))
+        val lebar = prosesGenre("DJ", mapOf("Lebar DJ" to 180f))
         assertTrue("Kolom Lebar DJ mengubah lebar stereo",
             rmsSampingTengah(lebar) > rmsSampingTengah(sempit) * 1.2)
 
@@ -241,12 +260,13 @@ class GenreMasteringTest {
         }
         assertEquals("Resep tiap genre beda",
             sidik.size, sidik.toSet().size)
-        // Jazz sopan, DJ keras: jarak LUFS jelas.
+        // DJ tidak dikeraskan: LUFS-nya di bawah Koplo yang
+        // memang keras, walau bassnya naik.
         val lufsDj = MasterEngine.ukurLoudness(hasil["DJ"]!!, sr)
             .integratedLufs
-        val lufsJazz = MasterEngine.ukurLoudness(hasil["Jazz"]!!, sr)
+        val lufsKoplo = MasterEngine.ukurLoudness(hasil["Koplo"]!!, sr)
             .integratedLufs
-        assertTrue("LUFS DJ $lufsDj jauh di atas Jazz $lufsJazz",
-            lufsDj > lufsJazz + 3f)
+        assertTrue("LUFS DJ $lufsDj di bawah Koplo $lufsKoplo",
+            lufsDj < lufsKoplo)
     }
 }

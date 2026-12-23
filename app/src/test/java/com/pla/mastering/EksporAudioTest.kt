@@ -65,14 +65,35 @@ class EksporAudioTest {
     }
 
     @Test
-    fun kustomBawaanDanKualitasPersisAslinya() {
+    fun kustomKualitasMenyesuaikanFormat() {
         assertEquals(listOf("WAV", "MP3", "FLAC"), EksporAudio.FORMAT_KUSTOM)
         assertEquals("WAV", EksporAudio.FORMAT_BAWAAN)
-        assertEquals(
-            listOf(16 to 48000, 24 to 48000, 24 to 96000, 24 to 192000),
-            EksporAudio.KUALITAS)
-        assertEquals("16-bit/48kHz", EksporAudio.labelKualitas(16, 48000))
-        assertEquals("24-bit/192kHz", EksporAudio.labelKualitas(24, 192000))
+        // MP3: pilihan kbps 320/128, sample rate otomatis 44,1 kHz.
+        assertEquals(listOf("MP3 320 kbps", "MP3 128 kbps"),
+            EksporAudio.kualitasUntuk("MP3").map { it.label })
+        assertEquals(listOf(320, 128),
+            EksporAudio.kualitasUntuk("MP3").map { it.bitrateKbps })
+        assertTrue(EksporAudio.kualitasUntuk("MP3")
+            .all { it.sampleRate == 44100 })
+        // WAV: selalu 16-bit, 44.100 sampai 96.000 Hz.
+        assertEquals(listOf(44100, 48000, 96000),
+            EksporAudio.kualitasUntuk("WAV").map { it.sampleRate })
+        assertTrue(EksporAudio.kualitasUntuk("WAV")
+            .all { it.bitDepth == 16 })
+        assertEquals(listOf("WAV 16-bit/44,1kHz", "WAV 16-bit/48kHz",
+            "WAV 16-bit/96kHz"),
+            EksporAudio.kualitasUntuk("WAV").map { it.label })
+        // FLAC: 24-bit 48/96 kHz.
+        assertEquals(listOf(48000, 96000),
+            EksporAudio.kualitasUntuk("FLAC").map { it.sampleRate })
+        assertTrue(EksporAudio.kualitasUntuk("FLAC")
+            .all { it.bitDepth == 24 })
+        assertEquals("16-bit/44,1kHz", EksporAudio.labelKualitas(16, 44100))
+        assertEquals("MP3 128 kbps/44,1kHz", EksporAudio.keterangan(
+            EksporAudio.pilihanKustom("MP3", 1,
+                normalize = false, fastExport = false)))
+        assertEquals(128, EksporAudio.pilihanKustom("MP3", 1,
+            normalize = false, fastExport = false).bitrateKbps)
         // Centang bawaan kosong: normalize/fast mati bila tak dicentang.
         val p = MasterParams()
         EksporAudio.terapkanKeParams(p,
@@ -98,7 +119,8 @@ class EksporAudioTest {
 
     @Test
     fun wavTertulisSampleRateDanBitDepthPilihan() {
-        for ((bit, sr) in EksporAudio.KUALITAS) {
+        for (k in EksporAudio.kualitasUntuk("WAV")) {
+            val bit = k.bitDepth; val sr = k.sampleRate
             val sampel = EksporAudio.resample(nada(44100), 44100, sr)
             val out = ByteArrayOutputStream()
             PenulisWav.tulis(out, sampel, sr, bit)
@@ -118,7 +140,8 @@ class EksporAudioTest {
 
     @Test
     fun flacTertulisSampleRateDanBitDepthPilihan() {
-        for ((bit, sr) in EksporAudio.KUALITAS) {
+        for (k in EksporAudio.kualitasUntuk("FLAC")) {
+            val bit = k.bitDepth; val sr = k.sampleRate
             val sampel = EksporAudio.resample(nada(44100), 44100, sr)
             val out = ByteArrayOutputStream()
             PenulisFlac.tulis(out, sampel, sr, bit)
@@ -240,5 +263,41 @@ class EksporAudioTest {
         val fb = flac.toByteArray()
         assertTrue("FLAC Tidal berisi: ${fb.size} byte", fb.size > 10000)
         assertEquals("fLaC", String(fb, 0, 4, Charsets.US_ASCII))
+    }
+
+    /** MP3 128 kbps benar lebih kecil dari 320 kbps untuk lagu
+     *  yang sama, dan bass DJ hasil ekspor WAV tidak pecah. */
+    @Test
+    fun mp3BitratePilihanDanBassDjEksporTidakPecah() {
+        val sr = 44100
+        val n = sr * 2
+        val lagu = FloatArray(n * 2)
+        for (i in 0 until n) {
+            val v = (0.30 * sin(2 * PI * 42.0 * i / sr) +
+                0.20 * sin(2 * PI * 90.0 * i / sr) +
+                0.20 * sin(2 * PI * 1000.0 * i / sr)).toFloat()
+            lagu[i * 2] = v; lagu[i * 2 + 1] = v
+        }
+        val pDj = com.pla.mastering.dsp.GenreMastering
+            .paramsGenre("DJ")!!
+        val hasil = MasterEngine.proses(lagu, sr, pDj)
+        val puncak = hasil.maxOf { abs(it) }
+        assertTrue("Bass DJ ekspor puncak $puncak tidak pecah",
+            puncak <= 0.90f)
+        val mp3_320 = ByteArrayOutputStream()
+        PenulisMp3.tulis(mp3_320, hasil, sr, 320, "Uji DJ", null)
+        val mp3_128 = ByteArrayOutputStream()
+        PenulisMp3.tulis(mp3_128, hasil, sr, 128, "Uji DJ", null)
+        assertTrue("MP3 320 berisi ${mp3_320.size()}",
+            mp3_320.size() > 20000)
+        assertTrue("MP3 128 ${mp3_128.size()} lebih kecil dari " +
+            "320 ${mp3_320.size()}",
+            mp3_128.size() < mp3_320.size() * 2 / 3)
+        val wav = ByteArrayOutputStream()
+        PenulisWav.tulis(wav, hasil, sr, 16)
+        assertEquals(44 + hasil.size * 2, wav.size())
+        println("BASS DJ EKSPOR: puncak $puncak, MP3 320 " +
+            "${mp3_320.size()} byte, MP3 128 ${mp3_128.size()} byte, " +
+            "WAV 16-bit/44,1kHz ${wav.size()} byte")
     }
 }

@@ -9,7 +9,8 @@ package com.pla.mastering.dsp
  *
  *  Tiap genre punya resep mastering sendiri dan kolomnya sendiri
  *  sesuai karakter genre itu, bukan kolom umum yang sama untuk
- *  semua: DJ menonjolkan sub bass, kick, vokal, lebar, dan keras;
+ *  semua: DJ bass halus 40-45 Hz empuk memanjang terasa di dada
+ *  tanpa dikeraskan (volume diserahkan pengguna);
  *  Koplo menonjolkan kendang, bass dangdut, vokal, treble, dan
  *  keras; genre lain mengikuti karakternya masing-masing.
  *  Mengubah kolom genre langsung mengubah bunyi real time lewat
@@ -132,31 +133,54 @@ object GenreMastering {
     val DAFTAR: List<GenreMaster> = listOf(
         GenreMaster(
             "DJ",
-            "Bass sub dan kick menghentak, vokal tetap jernih, " +
-                "stereo lebar, suara keras untuk lantai dansa.",
+            "Bass halus 40 sampai 45 Hz empuk memanjang terasa " +
+                "di dada, kick bersih, vokal jernih. Volume tidak " +
+                "dikeraskan, diserahkan ke pengguna.",
             listOf(
-                kolomEq("Sub Bass DJ", 0, 7f),
-                kolomEq("Kick DJ", 1, 5f),
+                kolomEq("Bass Halus DJ 42 Hz", 0, 4.5f, -6f, 8f),
+                kolomEq("Kick DJ", 1, 2.5f, -6f, 6f),
                 kolomVokal("Vokal DJ", 3, 2f),
-                kolomLebar("Lebar DJ", 185f, 100f, 220f),
-                kolomKeras("Keras DJ", 90f, -14f, -7f, 8f),
+                kolomLebar("Lebar DJ", 140f, 100f, 180f),
+                KolomGenre("Volume DJ Pengguna", -12f, 0f, 0f, "dB") { p, v ->
+                    // 0 dB = volume asli; pengguna mengatur keras
+                    // sendiri di HP/pemutar. Genre DJ tidak
+                    // menaikkan loudness dan tidak normalize.
+                    p.outputGainDb = v
+                    p.loudnessGainAktif = false
+                    p.loudnessGainDb = 0f
+                    p.normalizeAktif = false
+                },
                 kolomEq("Treble DJ", 5, 2f, -6f, 10f)
             )
         ) {
             dasar(
-                floatArrayOf(45f, 90f, 250f, 3000f, 8000f, 14000f),
-                floatArrayOf(7f, 5f, 0f, 2f, 1.5f, 2f),
-                floatArrayOf(100f, 400f, 2000f, 8000f),
-                // Pita rendah tidak ditekan keras: sub dan kick
-                // harus benar naik, bukan habis dikompres.
-                floatArrayOf(-18f, -18f, -16f, -15f, -16f),
-                floatArrayOf(2.5f, 2.5f, 2.5f, 2.5f, 2f),
-                floatArrayOf(3f, 2f, 0f, 0.5f, 1f),
-                -19f, 5f, 5f, 80f,
-                drive = 4.5f, density = 5f, lebar = 185f,
-                karakterAdda = 2, hfAktif = true, dcFreqHz = 20f
+                // Titik bass tepat 42 Hz (di tengah 40-45 Hz):
+                // low-shelf halus, bukan hentakan sempit, jadi
+                // bass empuk memanjang terasa di dada.
+                floatArrayOf(42f, 90f, 250f, 3000f, 8000f, 14000f),
+                floatArrayOf(4.5f, 2.5f, -1f, 2f, 1.5f, 2f),
+                floatArrayOf(70f, 250f, 2000f, 8000f),
+                // Pita bass hampir tidak ditekan dan gain pita
+                // kecil: bass naik halus, tidak pecah/gemberet.
+                floatArrayOf(-14f, -16f, -16f, -15f, -16f),
+                floatArrayOf(1.6f, 2f, 2.5f, 2.5f, 2f),
+                floatArrayOf(1.5f, 1f, 0f, 0.5f, 1f),
+                // Serang lambat, lepas panjang: pukulan lewat
+                // utuh dan bass memanjang empuk, tidak memompa.
+                -16f, 2.5f, 20f, 180f,
+                // Drive mati dan karakter AD/DA
+                // transparan: saturasi lama yang membuat pecah
+                // dan gemberet dibuang dari genre DJ.
+                drive = 0f, density = 1f, harmonik = 0.25f,
+                lebar = 140f, karakterAdda = 0, hfAktif = true,
+                ceilingDb = -1f, dcFreqHz = 15f
             ).apply {
-                platform = "Club/Loud"
+                platform = "Custom"
+                // Volume diserahkan pengguna: jangan dikeraskan.
+                loudnessGainAktif = false
+                loudnessGainDb = 0f
+                normalizeAktif = false
+                outputGainDb = 0f
             }
         },
         GenreMaster(

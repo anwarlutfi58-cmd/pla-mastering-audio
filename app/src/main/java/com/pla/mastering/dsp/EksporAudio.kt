@@ -10,11 +10,21 @@ import kotlin.math.roundToInt
  *  penuh tanpa login dan tanpa kunci PRO. */
 data class PilihanEkspor(
     val format: String,          // WAV | MP3 | FLAC
-    val bitDepth: Int,           // 16 | 24 (MP3: 320 kbps)
-    val sampleRate: Int,         // 44100 | 48000 | 96000 | 192000
+    val bitDepth: Int,           // WAV 16 | FLAC 24 (MP3 tidak memakai bit depth)
+    val sampleRate: Int,         // 44100 | 48000 | 96000
     val normalize: Boolean,
     val fastExport: Boolean,
-    val platform: String? = null // nama platform di PresetMastering.PLATFORM
+    val platform: String? = null, // nama platform di PresetMastering.PLATFORM
+    val bitrateKbps: Int = 320    // MP3: pilihan 320 atau 128 kbps
+)
+
+/** Satu pilihan kualitas ekspor kustom, sesuaikan formatnya:
+ *  MP3 dipilih kbps-nya, WAV/FLAC dipilih bit depth/sample rate. */
+data class KualitasEkspor(
+    val label: String,
+    val bitDepth: Int,
+    val sampleRate: Int,
+    val bitrateKbps: Int = 320
 )
 
 data class PlatformEkspor(
@@ -46,16 +56,36 @@ object EksporAudio {
     val FORMAT_KUSTOM = listOf("WAV", "MP3", "FLAC")
     const val FORMAT_BAWAAN = "WAV"
 
-    /** Kualitas 2x2 persis aslinya: bit depth / sample rate. */
-    val KUALITAS = listOf(
-        16 to 48000,
-        24 to 48000,
-        24 to 96000,
-        24 to 192000
-    )
+    /** Kualitas kustom MENYESUAIKAN format (perintah Bos):
+     *  MP3 otomatis sample rate 44,1 kHz, tinggal pilih
+     *  320 kbps atau 128 kbps. WAV selalu 16-bit, sample rate
+     *  44.100 sampai 96.000 Hz. FLAC 24-bit 48/96 kHz. */
+    fun kualitasUntuk(format: String): List<KualitasEkspor> = when (format) {
+        "MP3" -> listOf(
+            KualitasEkspor("MP3 320 kbps", 16, 44100, 320),
+            KualitasEkspor("MP3 128 kbps", 16, 44100, 128)
+        )
+        "FLAC" -> listOf(
+            KualitasEkspor("FLAC 24-bit/48kHz", 24, 48000),
+            KualitasEkspor("FLAC 24-bit/96kHz", 24, 96000)
+        )
+        else -> listOf(
+            KualitasEkspor("WAV 16-bit/44,1kHz", 16, 44100),
+            KualitasEkspor("WAV 16-bit/48kHz", 16, 48000),
+            KualitasEkspor("WAV 16-bit/96kHz", 16, 96000)
+        )
+    }
 
     fun labelKualitas(bitDepth: Int, sampleRate: Int): String =
-        "$bitDepth-bit/${sampleRate / 1000}kHz"
+        if (sampleRate == 44100) "$bitDepth-bit/44,1kHz"
+        else "$bitDepth-bit/${sampleRate / 1000}kHz"
+
+    /** Keterangan hasil ekspor untuk diumumkan ke pengguna. */
+    fun keterangan(pilihan: PilihanEkspor): String = when (pilihan.format) {
+        "MP3" -> "MP3 ${pilihan.bitrateKbps} kbps/44,1kHz"
+        else -> "${pilihan.format} " +
+            labelKualitas(pilihan.bitDepth, sampleRateTulis(pilihan))
+    }
 
     fun pilihanPlatform(indeks: Int): PilihanEkspor {
         val p = PLATFORM[indeks]
@@ -65,8 +95,9 @@ object EksporAudio {
 
     fun pilihanKustom(format: String, indeksKualitas: Int,
                       normalize: Boolean, fastExport: Boolean): PilihanEkspor {
-        val (bit, sr) = KUALITAS[indeksKualitas]
-        return PilihanEkspor(format, bit, sr, normalize, fastExport)
+        val k = kualitasUntuk(format)[indeksKualitas]
+        return PilihanEkspor(format, k.bitDepth, k.sampleRate,
+            normalize, fastExport, bitrateKbps = k.bitrateKbps)
     }
 
     /** Terapkan pilihan ke salinan params sebelum MasterEngine.proses.
