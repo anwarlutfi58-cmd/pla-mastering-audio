@@ -220,7 +220,7 @@ class GenreMasteringTest {
             rb > rk * 1.5)
 
         val sempit = prosesGenre("DJ", mapOf("Lebar DJ" to 100f))
-        val lebar = prosesGenre("DJ", mapOf("Lebar DJ" to 180f))
+        val lebar = prosesGenre("DJ", mapOf("Lebar DJ" to 200f))
         assertTrue("Kolom Lebar DJ mengubah lebar stereo",
             rmsSampingTengah(lebar) > rmsSampingTengah(sempit) * 1.2)
 

@@ -140,7 +140,7 @@ object GenreMastering {
                 kolomEq("Bass Halus DJ 42 Hz", 0, 4.5f, -6f, 8f),
                 kolomEq("Kick DJ", 1, 2.5f, -6f, 6f),
                 kolomVokal("Vokal DJ", 3, 2f),
-                kolomLebar("Lebar DJ", 140f, 100f, 180f),
+                kolomLebar("Lebar DJ", 175f, 100f, 200f),
                 KolomGenre("Volume DJ Pengguna", -12f, 0f, 0f, "dB") { p, v ->
                     // 0 dB = volume asli; pengguna mengatur keras
                     // sendiri di HP/pemutar. Genre DJ tidak
@@ -172,7 +172,7 @@ object GenreMastering {
                 // transparan: saturasi lama yang membuat pecah
                 // dan gemberet dibuang dari genre DJ.
                 drive = 0f, density = 1f, harmonik = 0.25f,
-                lebar = 140f, karakterAdda = 0, hfAktif = true,
+                lebar = 175f, karakterAdda = 0, hfAktif = true,
                 ceilingDb = -1f, dcFreqHz = 15f
             ).apply {
                 platform = "Custom"
