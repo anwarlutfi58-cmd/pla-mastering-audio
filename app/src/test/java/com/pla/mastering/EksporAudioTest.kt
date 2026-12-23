@@ -226,7 +226,7 @@ class EksporAudioTest {
 
         // Kustom WAV 16-bit/48 kHz dengan Normalize dicentang.
         val pilihanKustom = EksporAudio.pilihanKustom(
-            "WAV", 0, normalize = true, fastExport = false)
+            "WAV", 1, normalize = true, fastExport = false)
         val pKustom = MasterParams()
         EksporAudio.terapkanKeParams(pKustom, pilihanKustom)
         val hasilKustom = MasterEngine.proses(masuk, 44100, pKustom)

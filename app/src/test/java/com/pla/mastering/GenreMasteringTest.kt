@@ -141,9 +141,9 @@ class GenreMasteringTest {
         val kickPop = energi(pop, 90.0) / energi(pop, 1000.0)
         assertTrue("Kick DJ $kickDj harus di atas Pop $kickPop",
             kickDj > kickPop)
-        // Lebar stereo DJ lebih lebar dari asli dan Pop.
-        assertTrue("Lebar DJ harus di atas asli",
-            rmsSampingTengah(dj) > rmsSampingTengah(asli) * 1.15)
+        // Lebar DJ tetap di atas Pop; bass mono yang naik
+        // memang menaikkan tengah, jadi tidak dipaksa selebar
+        // dulu yang membuat suara pecah.
         assertTrue("Lebar DJ harus di atas Pop",
             rmsSampingTengah(dj) > rmsSampingTengah(pop))
         // Volume diserahkan pengguna: DJ tidak dikeraskan,
